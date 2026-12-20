@@ -86,7 +86,7 @@ const ICON = {
 
 // ------------------------------------------------------------ dữ liệu chương
 function cacTruyen() {
-  const tap = new Set(Object.keys(S.tenTruyen));
+  const tap = new Set();
   for (const k of S.hangDoi) tap.add(tachKhoa(k).slug);
   for (const k of Object.keys(S.trangThai?.chuong || {})) tap.add(tachKhoa(k).slug);
   for (const k of S.coAm) tap.add(tachKhoa(k).slug);
@@ -156,6 +156,7 @@ async function dongBo({ imLang = true } = {}) {
       }
       S.trangThai = tt;
       S.cauHinh = { ...CAU_HINH_MAC_DINH, ...(ch || {}) };
+      await donChuongDaXoa();
       S.capNhatLuc = Date.now();
       S.loiMang = '';
       ls.dat('hangDoi', S.hangDoi); ls.dat('trangThai', S.trangThai); ls.dat('tenTruyen', S.tenTruyen);
@@ -171,6 +172,28 @@ async function dongBo({ imLang = true } = {}) {
     taiChuongMoi();
   })();
   return dangDongBo;
+}
+
+// Chương đã bị xóa trên GitHub (từ máy này hay nơi khác) thì xóa luôn bản trong máy.
+// Chỉ đụng tới chương app đã tải từ GitHub, không đụng MP3 bạn tự nhập từ Tệp.
+async function donChuongDaXoa() {
+  const daBao = new Set(ls.lay('daBao', []));
+  const conTren = new Set([...S.hangDoi, ...Object.keys(S.trangThai?.chuong || {})]);
+  for (const k of [...S.coAm]) {
+    if (!daBao.has(k) || conTren.has(k) || (k === S.khoaDangPhat && !am.paused)) continue;
+    if (k === S.khoaDangPhat) { am.removeAttribute('src'); am.load(); S.khoaDangPhat = null; }
+    await xoaTrongMay(k);
+    daBao.delete(k);
+  }
+  ls.dat('daBao', [...daBao]);
+}
+async function xoaTrongMay(k) {
+  await db.xoa('am_thanh', k);
+  await db.xoa('tien_do', k);
+  S.coAm.delete(k);
+  delete S.tienDo[k];
+  delete S.thoiLuongMay[k];
+  if (S.dangNghe === k) { S.dangNghe = null; ls.dat('dangNghe', null); }
 }
 
 let dangTaiVe = false;
@@ -442,15 +465,26 @@ function veTao({ khoa }) {
       di(duongChuong('nghe', khoa));
     } catch (e) { bao(e.message); nt.disabled = false; nt.textContent = 'Nghe thử phần đã xong'; }
   };
-  $('#xoa-chuong').onclick = async () => {
-    if (!confirm(`Xóa Chương ${soCh}? Phần đã tạo trên GitHub cũng bị xóa (bản trên Google Drive vẫn giữ).`)) return;
-    try {
-      await gh().xoa(`queue/${khoa}.txt`, `Xóa chương ${soCh}`);
-      S.hangDoi = S.hangDoi.filter(k => k !== khoa);
-      if (S.trangThai?.chuong) delete S.trangThai.chuong[khoa];
-      bao('Đã xóa.'); di('#/');
-    } catch (e) { bao(e.message); }
-  };
+  $('#xoa-chuong').onclick = () => xoaChuong(khoa);
+}
+
+async function xoaChuong(khoa) {
+  const { slug, so: soCh } = tachKhoa(khoa);
+  if (!confirm(`Xóa Chương ${soCh} khỏi app và GitHub? Bản trên Google Drive vẫn giữ.`)) return;
+  try {
+    if (S.khoaDangPhat === khoa) { am.pause(); am.removeAttribute('src'); am.load(); S.khoaDangPhat = null; }
+    const g = gh();
+    if (g) {
+      await g.xoa(`queue/${khoa}.txt`, `Xóa chương ${soCh}`);
+      const conLai = S.hangDoi.filter(k => k !== khoa && tachKhoa(k).slug === slug);
+      if (!conLai.length) await g.xoa(`queue/${slug}/info.json`, `Xóa truyện ${tenCua(slug)}`);
+    }
+    await xoaTrongMay(khoa);
+    S.hangDoi = S.hangDoi.filter(k => k !== khoa);
+    if (S.trangThai?.chuong) delete S.trangThai.chuong[khoa];
+    ls.dat('hangDoi', S.hangDoi);
+    bao('Đã xóa.'); di('#/');
+  } catch (e) { bao(e.message); }
 }
 
 // ------------------------------------------------------------ 4. Trình phát
@@ -573,7 +607,8 @@ async function veNghe({ khoa }) {
       <button class="nut-nho ${S.henGio.kieu ? 'bat' : ''}" id="hen-gio">${nhanHenGio()}</button>
     </div>
     ${ke ? `<button class="tiep-theo" id="tiep-theo"><span class="phu14">Tiếp theo</span>
-      <span style="font-size:15px;font-weight:600">Chương ${esc(tachKhoa(ke).so)}${S.thoiLuongMay[ke] || S.trangThai?.chuong?.[ke]?.thoi_luong ? ' · ' + phut(S.thoiLuongMay[ke] || S.trangThai.chuong[ke].thoi_luong) : ''}</span></button>` : ''}`;
+      <span style="font-size:15px;font-weight:600">Chương ${esc(tachKhoa(ke).so)}${S.thoiLuongMay[ke] || S.trangThai?.chuong?.[ke]?.thoi_luong ? ' · ' + phut(S.thoiLuongMay[ke] || S.trangThai.chuong[ke].thoi_luong) : ''}</span></button>` : ''}
+    ${tam ? '' : '<button class="chan t-loi" id="xoa-nghe" style="background:none;border:0;min-height:44px;font-size:14px;margin-top:0">Xóa chương này</button>'}`;
   $('#phat').onclick = () => (am.paused ? am.play() : am.pause());
   $('#lui15').onclick = () => { am.currentTime = Math.max(0, am.currentTime - 15); };
   $('#toi15').onclick = () => { am.currentTime = Math.min(am.duration || 0, am.currentTime + 15); };
@@ -597,6 +632,7 @@ async function veNghe({ khoa }) {
   const tua = $('#tua');
   tua.oninput = () => { if (am.duration) { am.currentTime = tua.value / 1000 * am.duration; capNhatThanhTua(); } };
   $('#xuat').onclick = () => xuatTep(khoa);
+  if ($('#xoa-nghe')) $('#xoa-nghe').onclick = () => xoaChuong(khoa);
   if (!tam) chuanBiXuat(khoa);
   capNhatThanhTua();
 }
