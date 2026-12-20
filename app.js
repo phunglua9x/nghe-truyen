@@ -3,6 +3,7 @@ import * as db from './db.js';
 import { GH } from './gh.js';
 import { chiaDoan } from './chia.js';
 
+const PHIEN_BAN_APP = '21/12 · 2';
 const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
 const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 4500, gioi_han_ngay: 10 };
 const TOC_DO = [0.9, 1.0, 1.1, 1.25];
@@ -830,6 +831,8 @@ async function veCaiDat() {
     </div>
     <div class="the" style="border-radius:18px;gap:12px" id="o-drive"></div>
     <div class="dong-tinh" style="padding:0 4px"><span>Giữ dữ liệu lâu dài</span><span id="ben">…</span></div>
+    <button class="nut rong" id="tai-ban-moi">Tải bản app mới nhất</button>
+    <div class="ghi-chu" style="text-align:center">Phiên bản ${PHIEN_BAN_APP}</div>
     <div class="ghi-chu" style="margin-top:auto">Gói miễn phí của Gemini cho ${esc(ch.gioi_han_ngay)} lượt tạo giọng mỗi ngày. Hết lượt, GitHub giữ phần đã xong và tự làm tiếp sau 15:15 hôm sau.</div>`;
 
   $('#luu-token').onclick = async () => {
@@ -880,6 +883,7 @@ async function veCaiDat() {
     bao(n ? `Đã nhập ${n} chương vào ${tenCua(slug)}.` : 'Không thấy số chương trong tên tệp.');
     tinhDungLuong();
   };
+  $('#tai-ban-moi').onclick = taiBanMoi;
   veDrive();
   tinhDungLuong();
   if (navigator.storage?.persisted) {
@@ -935,6 +939,17 @@ async function theoDoiDrive() {
     veDrive();
     if (d.ok && Date.now() - batDau > 10000) { bao('Đã nối Google Drive.'); return; }
   }
+}
+
+// Xóa bộ nhớ đệm của vỏ app rồi mở lại. Không đụng tới âm thanh và tiến độ nghe.
+async function taiBanMoi() {
+  bao('Đang tải bản mới…');
+  try {
+    const dk = await navigator.serviceWorker?.getRegistration();
+    if (dk) await dk.update();
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+  } catch (e) {}
+  location.reload();
 }
 
 async function tinhDungLuong() {

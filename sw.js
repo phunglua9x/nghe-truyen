@@ -1,5 +1,5 @@
 // Lưu đệm phần vỏ app để mở được khi không có mạng. Không bao giờ lưu đệm gọi GitHub.
-const PHIEN_BAN = 'nt-v5';
+const PHIEN_BAN = 'nt-v6';
 const VO = ['./', 'index.html', 'app.css', 'fonts.css', 'app.js', 'db.js', 'gh.js', 'chia.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'fonts/bvp-400-latin.woff2', 'fonts/bvp-400-vietnamese.woff2', 'fonts/bvp-500-latin.woff2', 'fonts/bvp-500-vietnamese.woff2',
@@ -17,7 +17,8 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   // Mạng trước để luôn có bản mới; mất mạng thì dùng bản đã lưu.
   e.respondWith(
-    fetch(e.request).then(r => {
+    // no-cache: luôn hỏi lại GitHub Pages xem có bản mới không (Pages giữ bản cũ tới 10 phút).
+    fetch(e.request, { cache: 'no-cache' }).then(r => {
       if (r.ok) { const sao = r.clone(); caches.open(PHIEN_BAN).then(c => c.put(e.request, sao)); }
       return r;
     }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html')))
