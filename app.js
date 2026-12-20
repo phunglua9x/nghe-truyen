@@ -25,6 +25,7 @@ const S = {
   trangThai: ls.lay('trangThai', null),   // trang-thai.json từ nhánh kho-tam
   hangDoi: ls.lay('hangDoi', []),         // ["slug/so", ...] trong queue trên main
   tenTruyen: ls.lay('tenTruyen', {}),     // slug -> tên
+  info: ls.lay('info', {}),               // slug -> info.json {ten, chuong: {mã: {tap, so}}}
   cauHinh: ls.lay('cauHinh', CAU_HINH_MAC_DINH),
   truyen: ls.lay('truyen', null),         // slug truyện đang xem
   dangNghe: ls.lay('dangNghe', null),     // khóa chương phát gần nhất
@@ -55,7 +56,29 @@ function taoSlug(ten) {
   return ten.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'd')
     .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'truyen';
 }
-function tachKhoa(khoa) { const i = khoa.lastIndexOf('/'); return { slug: khoa.slice(0, i), so: khoa.slice(i + 1) }; }
+function tachKhoa(khoa) { const i = khoa.lastIndexOf('/'); return { slug: khoa.slice(0, i), ma: khoa.slice(i + 1) }; }
+// Tập/Chương là nhãn sửa được; mã chương không đổi nên sửa nhãn không phải tạo lại âm thanh.
+function nhanCua(khoa) {
+  const { slug, ma } = tachKhoa(khoa);
+  const n = S.info[slug]?.chuong?.[ma];
+  if (n) return { tap: String(n.tap || ''), so: String(n.so || '') };
+  const st = S.trangThai?.chuong?.[khoa];
+  if (st && ('tap' in st || 'so' in st)) return { tap: String(st.tap || ''), so: String(st.so || '') };
+  return /^\d+(\.\d+)?$/.test(ma) ? { tap: '', so: ma } : { tap: '', so: '' };
+}
+function tenChuong(khoa) {
+  const { tap, so } = nhanCua(khoa);
+  return [tap && `Tập ${tap}`, so && `Chương ${so}`].filter(Boolean).join(' · ') || 'Chưa đánh số';
+}
+const soHoc = x => { const n = parseFloat(String(x).replace(',', '.')); return isFinite(n) ? n : null; };
+function soSanhChuong(a, b) {
+  const na = nhanCua(a), nb = nhanCua(b);
+  const ta = na.tap ? (soHoc(na.tap) ?? Infinity) : 0, tb = nb.tap ? (soHoc(nb.tap) ?? Infinity) : 0;
+  if (ta !== tb) return ta - tb;
+  const ca = soHoc(na.so) ?? Infinity, cb = soHoc(nb.so) ?? Infinity;
+  if (ca !== cb) return ca - cb;
+  return tachKhoa(a).ma < tachKhoa(b).ma ? -1 : 1;
+}
 function ngayPT() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date()); }
 function luotCon() {
   const l = S.trangThai?.luot;
@@ -93,6 +116,7 @@ function cacTruyen() {
   return [...tap].sort();
 }
 function tenCua(slug) {
+  if (S.info[slug]?.ten) return S.info[slug].ten;
   if (S.tenTruyen[slug]) return S.tenTruyen[slug];
   for (const [k, v] of Object.entries(S.trangThai?.chuong || {})) if (tachKhoa(k).slug === slug && v.ten_truyen) return v.ten_truyen;
   return slug;
@@ -107,7 +131,7 @@ function cacChuong(slug) {
   for (const k of S.hangDoi) if (tachKhoa(k).slug === slug) tap.add(k);
   for (const k of Object.keys(S.trangThai?.chuong || {})) if (tachKhoa(k).slug === slug) tap.add(k);
   for (const k of S.coAm) if (tachKhoa(k).slug === slug) tap.add(k);
-  return [...tap].sort((a, b) => Number(tachKhoa(a).so) - Number(tachKhoa(b).so));
+  return [...tap].sort(soSanhChuong);
 }
 function tinhTrang(khoa) {
   const st = S.trangThai?.chuong?.[khoa];
@@ -147,19 +171,18 @@ async function dongBo({ imLang = true } = {}) {
   dangDongBo = (async () => {
     try {
       const [cay, tt, ch] = await Promise.all([g.cayMain(), g.docJson('trang-thai.json', 'kho-tam'), g.docJson('cau-hinh.json')]);
-      S.hangDoi = cay.map(p => p.match(/^queue\/([^/]+)\/(\d+(?:\.\d+)?)\.txt$/)).filter(Boolean).map(m => `${m[1]}/${m[2]}`);
-      const thieuTen = [...new Set(cay.map(p => p.match(/^queue\/([^/]+)\/info\.json$/)).filter(Boolean).map(m => m[1]))]
-        .filter(s => !S.tenTruyen[s]);
-      for (const s of thieuTen) {
-        const info = await g.docJson(`queue/${s}/info.json`);
-        if (info?.ten) S.tenTruyen[s] = info.ten;
-      }
+      S.hangDoi = cay.map(p => p.match(/^queue\/([^/]+)\/([A-Za-z0-9._-]{1,40})\.txt$/)).filter(Boolean).map(m => `${m[1]}/${m[2]}`);
+      const coInfo = [...new Set(cay.map(p => p.match(/^queue\/([^/]+)\/info\.json$/)).filter(Boolean).map(m => m[1]))];
+      const info = {};
+      await Promise.all(coInfo.map(async sl => { info[sl] = (await g.docJson(`queue/${sl}/info.json`)) || {}; }));
+      S.info = info;
+      for (const [sl, v] of Object.entries(info)) if (v.ten) S.tenTruyen[sl] = v.ten;
       S.trangThai = tt;
       S.cauHinh = { ...CAU_HINH_MAC_DINH, ...(ch || {}) };
       await donChuongDaXoa();
       S.capNhatLuc = Date.now();
       S.loiMang = '';
-      ls.dat('hangDoi', S.hangDoi); ls.dat('trangThai', S.trangThai); ls.dat('tenTruyen', S.tenTruyen);
+      ls.dat('hangDoi', S.hangDoi); ls.dat('trangThai', S.trangThai); ls.dat('tenTruyen', S.tenTruyen); ls.dat('info', S.info);
       ls.dat('cauHinh', S.cauHinh); ls.dat('capNhatLuc', S.capNhatLuc);
     } catch (e) {
       S.loiMang = e.message;
@@ -215,7 +238,7 @@ async function taiChuongMoi() {
         S.coAm.add(k);
         daTai.push(k);
       } catch (e) {
-        bao(`Chưa tải được Chương ${tachKhoa(k).so}: ${e.message}`);
+        bao(`Chưa tải được ${tenChuong(k)}: ${e.message}`);
       } finally {
         S.dangTai.delete(k);
         veLai();
@@ -298,7 +321,7 @@ function veThuVien() {
       const td = S.tienDo[tiep] || {};
       const dur = S.thoiLuongMay[tiep] || S.trangThai?.chuong?.[tiep]?.thoi_luong || 0;
       const pt = dur ? Math.min(100, (td.vi_tri || 0) / dur * 100) : 0;
-      tienDo = `<div><div class="hang phu"><span>Chương ${esc(tachKhoa(tiep).so)}</span><span>${phut(td.vi_tri || 0)} / ${phut(dur)}</span></div>
+      tienDo = `<div><div class="hang phu"><span>${esc(tenChuong(tiep))}</span><span>${phut(td.vi_tri || 0)} / ${phut(dur)}</span></div>
         <div class="thanh" style="margin-top:8px"><i style="width:${pt.toFixed(1)}%"></i></div></div>
         <a class="nut" href="${duongChuong('nghe', tiep)}">${td.vi_tri > 3 ? 'Nghe tiếp' : 'Nghe'}</a>`;
     }
@@ -308,12 +331,17 @@ function veThuVien() {
         <div style="min-width:0"><div class="ten-truyen">${esc(tenCua(slug))}</div>
         <div class="phu" style="margin-top:4px">Giọng ${esc(S.cauHinh.giong)} · ${daTao} chương đã tạo</div></div>
       </div>${tienDo}</div>`;
+    let tapTruoc = null;
+    const coTap = chuong.some(k => nhanCua(k).tap);
     dsChuong = chuong.map(k => {
       const tt = tinhTrang(k);
+      const tap = nhanCua(k).tap;
+      const dauTap = coTap && tap !== tapTruoc ? `<div class="phu" style="padding:10px 12px 2px;font-weight:600">${tap ? 'Tập ' + esc(tap) : 'Chưa có tập'}</div>` : '';
+      tapTruoc = tap;
       const href = tt.san ? duongChuong('nghe', k) : duongChuong('tao', k);
-      return `<a class="dong-chuong${k === S.dangNghe && tt.san ? ' dang' : ''}" href="${href}">
-        <span class="so-tron ${tt.mau}">${esc(tachKhoa(k).so)}</span>
-        <span class="ten">Chương ${esc(tachKhoa(k).so)}</span>
+      return `${dauTap}<a class="dong-chuong${k === S.dangNghe && tt.san ? ' dang' : ''}" href="${href}">
+        <span class="so-tron ${tt.mau}">${esc(nhanCua(k).so || '–')}</span>
+        <span class="ten">${esc(coTap && nhanCua(k).so ? 'Chương ' + nhanCua(k).so : tenChuong(k))}</span>
         <span class="phu">${tt.dur ? phut(tt.dur) : ''}</span>
         <span class="nhan-tt ${tt.mau}">${esc(tt.nhan)}</span></a>`;
     }).join('') || '<div class="phu14" style="padding:12px">Chưa có chương nào. Bấm Thêm chương để dán chương đầu tiên.</div>';
@@ -336,33 +364,70 @@ function veThuVien() {
 }
 
 // ------------------------------------------------------------ 2. Thêm chương
+// Gợi ý Tập/Chương cho chương mới: cùng tập với chương cuối, số chương kế tiếp.
+function goiYNhan(slug) {
+  const ds = slug ? cacChuong(slug) : [];
+  if (!ds.length) return { tap: '', so: '1' };
+  const cuoi = nhanCua(ds[ds.length - 1]);
+  const cungTap = ds.map(nhanCua).filter(n => n.tap === cuoi.tap).map(n => soHoc(n.so)).filter(x => x != null);
+  const so = cungTap.length ? String(Math.floor(Math.max(...cungTap)) + 1) : '';
+  return { tap: cuoi.tap, so };
+}
+
+// Ghi nhãn Tập/Chương của một chương vào queue/<truyện>/info.json (đọc bản mới nhất trước khi ghi).
+async function ghiNhan(slug, ma, nhan, { ten, xoa = false } = {}) {
+  const g = gh();
+  const info = (await g.docJson(`queue/${slug}/info.json`)) || {};
+  if (ten) info.ten = ten;
+  info.chuong = info.chuong || {};
+  if (xoa) delete info.chuong[ma];
+  else info.chuong[ma] = { tap: nhan.tap || '', so: nhan.so || '' };
+  await g.ghi(`queue/${slug}/info.json`, JSON.stringify(info, null, 1) + '\n',
+    xoa ? 'Bỏ nhãn chương' : `Nhãn ${[nhan.tap && 'tập ' + nhan.tap, nhan.so && 'chương ' + nhan.so].filter(Boolean).join(', ') || 'chưa đánh số'}`);
+  S.info[slug] = info; ls.dat('info', S.info);
+  if (info.ten) { S.tenTruyen[slug] = info.ten; ls.dat('tenTruyen', S.tenTruyen); }
+}
+
+function lamSachNhan(x) { return String(x || '').trim().replace(/\s+/g, ' ').slice(0, 20); }
+
+function trungNhan(slug, nhan, boQua) {
+  if (!nhan.so && !nhan.tap) return null;
+  return cacChuong(slug).find(k => k !== boQua && nhanCua(k).tap === nhan.tap && nhanCua(k).so === nhan.so) || null;
+}
+
 function veThem() {
   const dsTruyen = cacTruyen();
   const slug = truyenHienTai();
-  const ke = slug ? (Math.max(0, ...cacChuong(slug).map(k => Number(tachKhoa(k).so)).filter(isFinite)) + 1) : 1;
+  const gy = goiYNhan(slug);
   view.innerHTML = `
     <div class="vien-trai"><a class="tron" href="#/" aria-label="Về thư viện">${ICON.lui}</a><h1 class="nho">Thêm chương</h1></div>
-    <div style="display:flex;gap:12px">
-      <div style="flex:1;min-width:0"><label class="nhan" for="truyen">Truyện</label>
-        <select id="truyen" class="o-nhap">
-          ${dsTruyen.map(s => `<option value="${esc(s)}" ${s === slug ? 'selected' : ''}>${esc(tenCua(s))}</option>`).join('')}
-          <option value="__moi" ${dsTruyen.length ? '' : 'selected'}>Truyện mới…</option>
-        </select></div>
-      <div style="width:96px"><label class="nhan" for="so-chuong">Chương số</label>
-        <input id="so-chuong" class="o-nhap" type="text" inputmode="decimal" value="${ke}" style="font-weight:600"></div>
-    </div>
+    <div><label class="nhan" for="truyen">Truyện</label>
+      <select id="truyen" class="o-nhap">
+        ${dsTruyen.map(s => `<option value="${esc(s)}" ${s === slug ? 'selected' : ''}>${esc(tenCua(s))}</option>`).join('')}
+        <option value="__moi" ${dsTruyen.length ? '' : 'selected'}>Truyện mới…</option>
+      </select></div>
     <div id="o-ten-moi" class="${dsTruyen.length ? 'an' : ''}"><label class="nhan" for="ten-moi">Tên truyện mới</label>
       <input id="ten-moi" class="o-nhap" type="text" placeholder="Ví dụ: Legendary Moonlight Sculptor"></div>
+    <div style="display:flex;gap:12px">
+      <div style="flex:1"><label class="nhan" for="o-tap">Tập (nếu có)</label>
+        <input id="o-tap" class="o-nhap" type="text" inputmode="decimal" value="${esc(gy.tap)}" placeholder="Bỏ trống" style="font-weight:600"></div>
+      <div style="flex:1"><label class="nhan" for="o-chuong">Chương</label>
+        <input id="o-chuong" class="o-nhap" type="text" inputmode="decimal" value="${esc(gy.so)}" placeholder="Bỏ trống" style="font-weight:600"></div>
+    </div>
     <div class="cot" style="flex:1"><label class="nhan" for="noi-dung" style="margin:0">Nội dung chương</label>
       <textarea id="noi-dung" class="o-nhap" placeholder="Dán nội dung chương vào đây…"></textarea></div>
     <div class="the" style="padding:14px 16px;gap:6px;border-radius:16px">
       <div class="dong-tinh"><span>Ước tính</span><span id="uoc-tinh">Chưa có chữ</span></div>
       <div class="dong-tinh"><span>Số lượt dùng</span><span id="so-luot">0 / còn ${luotCon().con} hôm nay</span></div>
-      <div class="phu" id="ghi-chu-luot" style="font-size:12px"></div>
+      <div class="phu" id="ghi-chu-luot" style="font-size:12px">Tập và Chương đều không bắt buộc, sửa lại sau được mà không tốn lượt.</div>
     </div>
     <button class="nut lon" id="tao" disabled>Tạo âm thanh</button>`;
   const chon = $('#truyen'), tenMoi = $('#o-ten-moi'), nd = $('#noi-dung');
-  chon.onchange = () => tenMoi.classList.toggle('an', chon.value !== '__moi');
+  chon.onchange = () => {
+    tenMoi.classList.toggle('an', chon.value !== '__moi');
+    const g2 = goiYNhan(chon.value === '__moi' ? null : chon.value);
+    $('#o-tap').value = g2.tap; $('#o-chuong').value = g2.so;
+  };
   const capNhat = () => {
     const khoi = chiaDoan(nd.value, Number(S.cauHinh.do_dai_doan) || 4500);
     const kt = khoi.reduce((a, k) => a + k.length, 0);
@@ -371,7 +436,7 @@ function veThem() {
     $('#so-luot').textContent = `${khoi.length} / còn ${con} hôm nay`;
     $('#ghi-chu-luot').textContent = khoi.length > con
       ? `Hôm nay làm được ${con} đoạn, phần còn lại GitHub tự làm tiếp sau 15:15 hôm sau.`
-      : khoi.length ? 'Gửi xong là bạn khóa máy được, GitHub tự tạo âm thanh.' : '';
+      : khoi.length ? 'Gửi xong là bạn khóa máy được, GitHub tự tạo âm thanh.' : 'Tập và Chương đều không bắt buộc, sửa lại sau được mà không tốn lượt.';
     $('#tao').disabled = !khoi.length;
   };
   nd.oninput = capNhat;
@@ -384,21 +449,17 @@ function veThem() {
       if (!ten) { bao('Nhập tên truyện.'); return; }
       s = taoSlug(ten);
     }
-    const soCh = $('#so-chuong').value.trim().replace(',', '.');
-    if (!/^\d+(\.\d+)?$/.test(soCh)) { bao('Số chương chỉ gồm chữ số.'); return; }
-    const khoa = `${s}/${soCh}`;
-    if ((S.hangDoi.includes(khoa) || S.coAm.has(khoa)) && !confirm(`Chương ${soCh} đã có. Thay bằng nội dung mới?`)) return;
+    const nhan = { tap: lamSachNhan($('#o-tap').value), so: lamSachNhan($('#o-chuong').value) };
+    const trung = trungNhan(s, nhan);
+    if (trung && !confirm(`Đã có ${tenChuong(trung)}. Vẫn thêm một chương mới cùng số?`)) return;
+    const ma = 'c' + Date.now().toString(36);
+    const khoa = `${s}/${ma}`;
     const nut = $('#tao');
     nut.disabled = true; nut.textContent = 'Đang gửi lên GitHub…';
     try {
-      if (ten) {
-        await g.ghi(`queue/${s}/info.json`, JSON.stringify({ ten }, null, 1) + '\n', `Thêm truyện ${ten}`);
-        S.tenTruyen[s] = ten; ls.dat('tenTruyen', S.tenTruyen);
-      }
-      await g.ghi(`queue/${s}/${soCh}.txt`, nd.value, `Thêm chương ${soCh}`);
-      if (S.coAm.has(khoa)) { await db.xoa('am_thanh', khoa); S.coAm.delete(khoa); }
+      await ghiNhan(s, ma, nhan, { ten });
+      await g.ghi(`queue/${s}/${ma}.txt`, nd.value, `Thêm ${[nhan.tap && 'tập ' + nhan.tap, nhan.so && 'chương ' + nhan.so].filter(Boolean).join(' ') || 'chương'}`);
       if (!S.hangDoi.includes(khoa)) S.hangDoi.push(khoa);
-      if (S.trangThai?.chuong?.[khoa]) delete S.trangThai.chuong[khoa];
       S.truyen = s; ls.dat('truyen', s);
       bao('Đã gửi. Bạn có thể khóa máy.');
       di(duongChuong('tao', khoa));
@@ -410,9 +471,42 @@ function veThem() {
   };
 }
 
+// Ô sửa Tập/Chương, dùng ở màn Đang tạo và Trình phát.
+function oSuaNhan(khoa) {
+  const n = nhanCua(khoa);
+  return `<details id="sua-nhan"><summary class="phu14" style="min-height:44px;display:flex;align-items:center;justify-content:center;cursor:pointer">Sửa tập và chương</summary>
+    <div class="the" style="border-radius:16px;gap:10px;margin-top:6px">
+      <div style="display:flex;gap:12px">
+        <div style="flex:1"><label class="nhan" for="sua-tap">Tập</label><input id="sua-tap" class="o-nhap" inputmode="decimal" value="${esc(n.tap)}" placeholder="Bỏ trống"></div>
+        <div style="flex:1"><label class="nhan" for="sua-chuong">Chương</label><input id="sua-chuong" class="o-nhap" inputmode="decimal" value="${esc(n.so)}" placeholder="Bỏ trống"></div>
+      </div>
+      <button class="nut" id="luu-nhan">Lưu</button>
+      <div class="ghi-chu">Chỉ đổi tên, không tạo lại âm thanh. Tên tệp trên Google Drive cũng được đổi theo.</div>
+    </div></details>`;
+}
+function ganSuaNhan(khoa) {
+  const nut = $('#luu-nhan');
+  if (!nut) return;
+  nut.onclick = async () => {
+    if (!gh()) { bao('Dán token GitHub trong Cài đặt trước.'); return; }
+    const { slug, ma } = tachKhoa(khoa);
+    const nhan = { tap: lamSachNhan($('#sua-tap').value), so: lamSachNhan($('#sua-chuong').value) };
+    const trung = trungNhan(slug, nhan, khoa);
+    if (trung && !confirm(`Đã có ${tenChuong(trung)}. Vẫn đặt trùng số?`)) return;
+    nut.disabled = true; nut.textContent = 'Đang lưu…';
+    try {
+      await ghiNhan(slug, ma, nhan);
+      if (S.trangThai?.chuong?.[khoa]) Object.assign(S.trangThai.chuong[khoa], nhan);
+      bao(`Đã đổi thành ${tenChuong(khoa)}.`);
+      if (S.khoaDangPhat === khoa) capNhatMediaSession();
+      veLai({ batBuoc: true });
+    } catch (e) { bao(e.message); nut.disabled = false; nut.textContent = 'Lưu'; }
+  };
+}
+
 // ------------------------------------------------------------ 3. Đang tạo
 function veTao({ khoa }) {
-  const { slug, so: soCh } = tachKhoa(khoa);
+  const { slug } = tachKhoa(khoa);
   const st = S.trangThai?.chuong?.[khoa];
   if (S.coAm.has(khoa)) { di(duongChuong('nghe', khoa)); return; }
   const tong = st?.tong_doan || 0, xong = st?.xong_doan || 0;
@@ -438,7 +532,7 @@ function veTao({ khoa }) {
   const choChay = !st;
   view.innerHTML = `
     <div class="vien-trai"><a class="tron" href="#/" aria-label="Về thư viện">${ICON.lui}</a><div style="flex:1"></div></div>
-    <div><h1>${xongHet ? 'Đã tạo xong' : 'Đang tạo'} Chương ${esc(soCh)}</h1>
+    <div><h1>${xongHet ? 'Đã tạo xong' : 'Đang tạo'} ${esc(tenChuong(khoa))}</h1>
       <div class="phu14" style="margin-top:6px">${esc(tenCua(slug))} · giọng ${esc(S.cauHinh.giong)}</div></div>
     <div class="the" style="padding:20px">
       <div class="hang" style="align-items:baseline"><span class="so-lon">${tong ? `${xongHet ? tong : xong}/${tong}` : '…'}</span>
@@ -451,8 +545,10 @@ function veTao({ khoa }) {
     <div class="day-duoi">
       ${xong && !xongHet ? '<button class="nut lon" id="nghe-thu">Nghe thử phần đã xong</button>' : ''}
       <a class="nut lon rong" href="#/">Về thư viện</a>
+      ${oSuaNhan(khoa)}
       <button class="nut do" id="xoa-chuong">Xóa chương này</button>
     </div>`;
+  ganSuaNhan(khoa);
   const nt = $('#nghe-thu');
   if (nt) nt.onclick = async () => {
     nt.disabled = true; nt.textContent = 'Đang tải phần đã xong…';
@@ -469,15 +565,17 @@ function veTao({ khoa }) {
 }
 
 async function xoaChuong(khoa) {
-  const { slug, so: soCh } = tachKhoa(khoa);
-  if (!confirm(`Xóa Chương ${soCh} khỏi app và GitHub? Bản trên Google Drive vẫn giữ.`)) return;
+  const { slug, ma } = tachKhoa(khoa);
+  const ten = tenChuong(khoa);
+  if (!confirm(`Xóa ${ten} khỏi app và GitHub? Bản trên Google Drive vẫn giữ.`)) return;
   try {
     if (S.khoaDangPhat === khoa) { am.pause(); am.removeAttribute('src'); am.load(); S.khoaDangPhat = null; }
     const g = gh();
     if (g) {
-      await g.xoa(`queue/${khoa}.txt`, `Xóa chương ${soCh}`);
+      await g.xoa(`queue/${khoa}.txt`, `Xóa ${ten}`);
       const conLai = S.hangDoi.filter(k => k !== khoa && tachKhoa(k).slug === slug);
-      if (!conLai.length) await g.xoa(`queue/${slug}/info.json`, `Xóa truyện ${tenCua(slug)}`);
+      if (!conLai.length) { await g.xoa(`queue/${slug}/info.json`, `Xóa truyện ${tenCua(slug)}`); delete S.info[slug]; ls.dat('info', S.info); }
+      else if (S.info[slug]?.chuong?.[ma]) await ghiNhan(slug, ma, {}, { xoa: true });
     }
     await xoaTrongMay(khoa);
     S.hangDoi = S.hangDoi.filter(k => k !== khoa);
@@ -539,9 +637,9 @@ async function luuViTri(batBuoc = true) {
 
 function capNhatMediaSession() {
   if (!('mediaSession' in navigator) || !S.khoaDangPhat) return;
-  const { slug, so: soCh } = tachKhoa(S.khoaDangPhat);
+  const { slug } = tachKhoa(S.khoaDangPhat);
   navigator.mediaSession.metadata = new MediaMetadata({
-    title: `Chương ${soCh}`, artist: tenCua(slug), album: 'Nghe Truyện',
+    title: tenChuong(S.khoaDangPhat), artist: tenCua(slug), album: 'Nghe Truyện',
     artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }],
   });
 }
@@ -581,7 +679,7 @@ function nhanHenGio() {
 }
 
 async function veNghe({ khoa }) {
-  const { slug, so: soCh } = tachKhoa(khoa);
+  const { slug } = tachKhoa(khoa);
   const tam = S.tam && S.tam.khoa === khoa && !S.coAm.has(khoa);
   if (!S.coAm.has(khoa) && !tam) { di(duongChuong('tao', khoa)); return; }
   if (S.khoaDangPhat !== khoa) await napChuong(khoa);
@@ -592,7 +690,7 @@ async function veNghe({ khoa }) {
       <div style="font-size:15px;font-weight:600">${tam ? 'Nghe thử' : 'Đang phát'}</div>
       <button class="tron" id="xuat" aria-label="Lưu MP3 ra Tệp" ${tam ? 'style="visibility:hidden"' : ''}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg></button></div>
     <div class="anh-bia">${ICON.trang(120)}</div>
-    <div class="giua"><h1 class="nho">Chương ${esc(soCh)}</h1><div class="phu14" style="margin-top:6px">${esc(tenCua(slug))}${tam ? ' · phần đã xong' : ''}</div></div>
+    <div class="giua"><h1 class="nho">${esc(tenChuong(khoa))}</h1><div class="phu14" style="margin-top:6px">${esc(tenCua(slug))}${tam ? ' · phần đã xong' : ''}</div></div>
     <div><input type="range" class="tua" id="tua" min="0" max="1000" step="1" value="0" aria-label="Vị trí nghe">
       <div class="hang phu" style="margin-top:4px"><span id="da-nghe">0:00</span><span id="con-lai">-0:00</span></div></div>
     <div class="dieu-khien">
@@ -607,8 +705,9 @@ async function veNghe({ khoa }) {
       <button class="nut-nho ${S.henGio.kieu ? 'bat' : ''}" id="hen-gio">${nhanHenGio()}</button>
     </div>
     ${ke ? `<button class="tiep-theo" id="tiep-theo"><span class="phu14">Tiếp theo</span>
-      <span style="font-size:15px;font-weight:600">Chương ${esc(tachKhoa(ke).so)}${S.thoiLuongMay[ke] || S.trangThai?.chuong?.[ke]?.thoi_luong ? ' · ' + phut(S.thoiLuongMay[ke] || S.trangThai.chuong[ke].thoi_luong) : ''}</span></button>` : ''}
-    ${tam ? '' : '<button class="chan t-loi" id="xoa-nghe" style="background:none;border:0;min-height:44px;font-size:14px;margin-top:0">Xóa chương này</button>'}`;
+      <span style="font-size:15px;font-weight:600">${esc(tenChuong(ke))}${S.thoiLuongMay[ke] || S.trangThai?.chuong?.[ke]?.thoi_luong ? ' · ' + phut(S.thoiLuongMay[ke] || S.trangThai.chuong[ke].thoi_luong) : ''}</span></button>` : ''}
+    ${tam ? '' : oSuaNhan(khoa) + '<button class="chan t-loi" id="xoa-nghe" style="background:none;border:0;min-height:44px;font-size:14px;margin-top:0">Xóa chương này</button>'}`;
+  ganSuaNhan(khoa);
   $('#phat').onclick = () => (am.paused ? am.play() : am.pause());
   $('#lui15').onclick = () => { am.currentTime = Math.max(0, am.currentTime - 15); };
   $('#toi15').onclick = () => { am.currentTime = Math.min(am.duration || 0, am.currentTime + 15); };
@@ -654,8 +753,8 @@ async function chuanBiXuat(khoa) {
   tepXuat = null;
   const blob = await db.lay('am_thanh', khoa);
   if (!blob) return;
-  const { slug, so: soCh } = tachKhoa(khoa);
-  const ten = `${tenCua(slug)} - Chuong ${soCh}.mp3`.replace(/[\\/:*?"<>|]/g, ' ');
+  const { slug } = tachKhoa(khoa);
+  const ten = `${tenCua(slug)} - ${tenChuong(khoa).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(' · ', ' - ')}.mp3`.replace(/[\\/:*?"<>|]/g, ' ');
   tepXuat = { khoa, tep: new File([blob], ten, { type: 'audio/mpeg' }) };
 }
 async function xuatTep(khoa) {
