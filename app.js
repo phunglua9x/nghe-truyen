@@ -1,0 +1,789 @@
+// Nghe Truyện: thư viện, thêm chương, theo dõi tạo âm thanh, trình phát, cài đặt.
+import * as db from './db.js';
+import { GH } from './gh.js';
+import { chiaDoan } from './chia.js';
+
+const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
+const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 4500, gioi_han_ngay: 10 };
+const TOC_DO = [0.9, 1.0, 1.1, 1.25];
+const HEN_GIO = [0, 15, 30, 45, 60, 'chuong'];
+const KY_TU_MOI_PHUT = 4500 / 7;
+
+const $ = (s, g = document) => g.querySelector(s);
+const am = $('#am');
+const view = $('#view');
+
+// ------------------------------------------------------------ trạng thái
+const ls = {
+  lay: (k, md) => { try { const v = localStorage.getItem('nt.' + k); return v == null ? md : JSON.parse(v); } catch (e) { return md; } },
+  dat: (k, v) => localStorage.setItem('nt.' + k, JSON.stringify(v)),
+};
+
+const S = {
+  token: ls.lay('token', ''),
+  repo: ls.lay('repo', REPO_MAC_DINH),
+  trangThai: ls.lay('trangThai', null),   // trang-thai.json từ nhánh kho-tam
+  hangDoi: ls.lay('hangDoi', []),         // ["slug/so", ...] trong queue trên main
+  tenTruyen: ls.lay('tenTruyen', {}),     // slug -> tên
+  cauHinh: ls.lay('cauHinh', CAU_HINH_MAC_DINH),
+  truyen: ls.lay('truyen', null),         // slug truyện đang xem
+  dangNghe: ls.lay('dangNghe', null),     // khóa chương phát gần nhất
+  tocDo: ls.lay('tocDo', 1),
+  capNhatLuc: ls.lay('capNhatLuc', null),
+  coAm: new Set(),                        // khóa chương có âm thanh trong máy
+  thoiLuongMay: {},                       // khóa -> giây (từ âm thanh trong máy)
+  tienDo: {},
+  dangTai: new Set(),
+  loiMang: '',
+  henGio: { kieu: 0, het: 0 },
+  tam: null,                              // {khoa, url} nghe thử phần đã xong
+  khoaDangPhat: null,
+};
+
+const gh = () => (S.token ? new GH(S.token, S.repo) : null);
+
+// ------------------------------------------------------------ tiện ích
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function phut(giay) {
+  if (!isFinite(giay) || giay < 0) giay = 0;
+  giay = Math.round(giay);
+  const h = Math.floor(giay / 3600), m = Math.floor((giay % 3600) / 60), s = giay % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+function so(n) { return Number(n).toLocaleString('vi-VN'); }
+function taoSlug(ten) {
+  return ten.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'd')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'truyen';
+}
+function tachKhoa(khoa) { const i = khoa.lastIndexOf('/'); return { slug: khoa.slice(0, i), so: khoa.slice(i + 1) }; }
+function ngayPT() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date()); }
+function luotCon() {
+  const l = S.trangThai?.luot;
+  const gioiHan = Number(S.cauHinh.gioi_han_ngay) || 10;
+  if (!l || l.ngay !== ngayPT()) return { con: gioiHan, gioiHan };
+  return { con: l.het ? 0 : Math.max(0, (l.gioi_han || gioiHan) - (l.da_dung || 0)), gioiHan: l.gioi_han || gioiHan };
+}
+let henToast = 0;
+function bao(tin, ms = 3500) {
+  const t = $('#toast');
+  t.textContent = tin; t.hidden = false;
+  clearTimeout(henToast);
+  henToast = setTimeout(() => { t.hidden = true; }, ms);
+}
+const ICON = {
+  caiDat: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>',
+  trang: s => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${s > 60 ? 1.2 : 1.8}" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>`,
+  cong: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  lui: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  xuong: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  dung: '<svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>',
+  phat: '<svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>',
+  truoc: '<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 5h2v14H5zM20 5v14L9 12z"/></svg>',
+  sau: '<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 5h2v14h-2zM4 5l11 7L4 19z"/></svg>',
+  canh: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f0c674" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="flex:none;margin-top:1px"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
+  khoa: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#7fd6b4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none;margin-top:1px"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+};
+
+// ------------------------------------------------------------ dữ liệu chương
+function cacTruyen() {
+  const tap = new Set(Object.keys(S.tenTruyen));
+  for (const k of S.hangDoi) tap.add(tachKhoa(k).slug);
+  for (const k of Object.keys(S.trangThai?.chuong || {})) tap.add(tachKhoa(k).slug);
+  for (const k of S.coAm) tap.add(tachKhoa(k).slug);
+  return [...tap].sort();
+}
+function tenCua(slug) {
+  if (S.tenTruyen[slug]) return S.tenTruyen[slug];
+  for (const [k, v] of Object.entries(S.trangThai?.chuong || {})) if (tachKhoa(k).slug === slug && v.ten_truyen) return v.ten_truyen;
+  return slug;
+}
+function truyenHienTai() {
+  const ds = cacTruyen();
+  if (S.truyen && ds.includes(S.truyen)) return S.truyen;
+  return ds[0] || null;
+}
+function cacChuong(slug) {
+  const tap = new Set();
+  for (const k of S.hangDoi) if (tachKhoa(k).slug === slug) tap.add(k);
+  for (const k of Object.keys(S.trangThai?.chuong || {})) if (tachKhoa(k).slug === slug) tap.add(k);
+  for (const k of S.coAm) if (tachKhoa(k).slug === slug) tap.add(k);
+  return [...tap].sort((a, b) => Number(tachKhoa(a).so) - Number(tachKhoa(b).so));
+}
+function tinhTrang(khoa) {
+  const st = S.trangThai?.chuong?.[khoa];
+  const td = S.tienDo[khoa];
+  const dur = S.thoiLuongMay[khoa] || st?.thoi_luong || 0;
+  if (S.coAm.has(khoa)) {
+    if (td?.da_nghe) return { nhan: 'Đã nghe', mau: 't-phu', san: true, dur };
+    if (td?.vi_tri > 3) return { nhan: 'Đang nghe', mau: 't-nhan', san: true, dur, dang: true };
+    return { nhan: 'Sẵn sàng', mau: 't-chu', san: true, dur };
+  }
+  if (!st) return { nhan: S.hangDoi.includes(khoa) ? 'Chờ tạo' : 'Chưa tạo', mau: 't-canh', dur };
+  if (st.trang_thai === 'xong') {
+    if (S.dangTai.has(khoa)) return { nhan: 'Đang tải về', mau: 't-canh', dur };
+    if (st.tren_github) return { nhan: 'Chờ tải về', mau: 't-canh', dur };
+    return { nhan: 'Trên OneDrive', mau: 't-phu', dur };
+  }
+  if (st.trang_thai === 'dang_tao') return { nhan: `Đang tạo ${st.xong_doan || 0}/${st.tong_doan || '?'}`, mau: 't-canh', dur };
+  if (st.trang_thai === 'het_luot') return { nhan: `Chờ lượt ${st.xong_doan || 0}/${st.tong_doan || '?'}`, mau: 't-canh', dur };
+  if (st.trang_thai === 'loi') return { nhan: 'Lỗi', mau: 't-loi', dur };
+  if (st.trang_thai === 'chua_co_khoa') return { nhan: 'Thiếu khóa', mau: 't-loi', dur };
+  return { nhan: 'Chờ tạo', mau: 't-canh', dur };
+}
+
+async function napMay() {
+  const keys = await db.cacKhoa('am_thanh');
+  S.coAm = new Set(keys);
+  S.tienDo = await db.tatCa('tien_do');
+  for (const [k, v] of Object.entries(S.tienDo)) if (v?.thoi_luong) S.thoiLuongMay[k] = v.thoi_luong;
+}
+
+// ------------------------------------------------------------ đồng bộ với GitHub
+let dangDongBo = null;
+async function dongBo({ imLang = true } = {}) {
+  const g = gh();
+  if (!g) return;
+  if (dangDongBo) return dangDongBo;
+  dangDongBo = (async () => {
+    try {
+      const [cay, tt, ch] = await Promise.all([g.cayMain(), g.docJson('trang-thai.json', 'kho-tam'), g.docJson('cau-hinh.json')]);
+      S.hangDoi = cay.map(p => p.match(/^queue\/([^/]+)\/(\d+(?:\.\d+)?)\.txt$/)).filter(Boolean).map(m => `${m[1]}/${m[2]}`);
+      const thieuTen = [...new Set(cay.map(p => p.match(/^queue\/([^/]+)\/info\.json$/)).filter(Boolean).map(m => m[1]))]
+        .filter(s => !S.tenTruyen[s]);
+      for (const s of thieuTen) {
+        const info = await g.docJson(`queue/${s}/info.json`);
+        if (info?.ten) S.tenTruyen[s] = info.ten;
+      }
+      S.trangThai = tt;
+      S.cauHinh = { ...CAU_HINH_MAC_DINH, ...(ch || {}) };
+      S.capNhatLuc = Date.now();
+      S.loiMang = '';
+      ls.dat('hangDoi', S.hangDoi); ls.dat('trangThai', S.trangThai); ls.dat('tenTruyen', S.tenTruyen);
+      ls.dat('cauHinh', S.cauHinh); ls.dat('capNhatLuc', S.capNhatLuc);
+    } catch (e) {
+      S.loiMang = e.message;
+      if (!imLang) bao(e.message);
+    } finally {
+      dangDongBo = null;
+    }
+    veLai();
+    taiChuongMoi();
+  })();
+  return dangDongBo;
+}
+
+let dangTaiVe = false;
+async function taiChuongMoi() {
+  const g = gh();
+  if (!g || dangTaiVe) return;
+  const can = Object.entries(S.trangThai?.chuong || {})
+    .filter(([k, v]) => v.trang_thai === 'xong' && v.tren_github && !S.coAm.has(k)).map(([k]) => k);
+  const daTai = Object.entries(S.trangThai?.chuong || {})
+    .filter(([k, v]) => v.trang_thai === 'xong' && v.tren_github && S.coAm.has(k)).map(([k]) => k);
+  if (!can.length && !daTai.length) return;
+  dangTaiVe = true;
+  try {
+    for (const k of can) {
+      S.dangTai.add(k); veLai();
+      try {
+        const blob = await g.docBlob(`mp3/${k}.mp3`, 'kho-tam');
+        await db.dat('am_thanh', k, blob);
+        S.coAm.add(k);
+        daTai.push(k);
+      } catch (e) {
+        bao(`Chưa tải được Chương ${tachKhoa(k).so}: ${e.message}`);
+      } finally {
+        S.dangTai.delete(k);
+        veLai();
+      }
+    }
+    if (daTai.length) await baoDaTai(daTai);
+  } finally {
+    dangTaiVe = false;
+  }
+}
+
+// Báo cho GitHub biết iPhone đã có bản nào, để bộ tạo xóa MP3 khỏi GitHub sau khi đã lên OneDrive.
+async function baoDaTai(ds) {
+  const g = gh();
+  const daBao = new Set(ls.lay('daBao', []));
+  const moi = ds.filter(k => !daBao.has(k));
+  if (!moi.length) return;
+  try {
+    const hienCo = (await g.docJson('da-tai.json')) || { ds: [] };
+    const tap = new Set([...(hienCo.ds || []), ...moi]);
+    await g.ghi('da-tai.json', JSON.stringify({ ds: [...tap].sort() }, null, 1) + '\n', `iPhone đã tải ${moi.length} chương`);
+    for (const k of moi) daBao.add(k);
+    ls.dat('daBao', [...daBao]);
+  } catch (e) { /* thử lại lần đồng bộ sau */ }
+}
+
+let henDongBo = 0;
+function henLaiDongBo() {
+  clearTimeout(henDongBo);
+  const conViec = Object.values(S.trangThai?.chuong || {}).some(v => v.trang_thai === 'dang_tao' || v.trang_thai === 'cho')
+    || S.hangDoi.some(k => !S.trangThai?.chuong?.[k]);
+  const ms = conViec ? 15000 : 60000;
+  henDongBo = setTimeout(async () => {
+    if (document.visibilityState === 'visible') await dongBo();
+    henLaiDongBo();
+  }, ms);
+}
+
+// ------------------------------------------------------------ định tuyến
+function tuyen() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const p = h.split('/').map(decodeURIComponent);
+  if (p[0] === 'them') return { ten: 'them' };
+  if (p[0] === 'cai-dat') return { ten: 'caiDat' };
+  if (p[0] === 'tao' && p.length >= 3) return { ten: 'tao', khoa: p.slice(1).join('/') };
+  if (p[0] === 'nghe' && p.length >= 3) return { ten: 'nghe', khoa: p.slice(1).join('/') };
+  return { ten: 'thuVien' };
+}
+function di(hash) { location.hash = hash; }
+const duongChuong = (loai, khoa) => `#/${loai}/${khoa.split('/').map(encodeURIComponent).join('/')}`;
+
+let tuyenTruoc = '';
+function veLai({ batBuoc = false } = {}) {
+  const t = tuyen();
+  const ma = JSON.stringify(t);
+  // Không vẽ lại màn đang gõ chữ.
+  if (!batBuoc && ma === tuyenTruoc && (t.ten === 'them' || t.ten === 'caiDat' || t.ten === 'nghe')) return;
+  tuyenTruoc = ma;
+  const ve = { thuVien: veThuVien, them: veThem, tao: veTao, nghe: veNghe, caiDat: veCaiDat }[t.ten];
+  ve(t);
+}
+
+// ------------------------------------------------------------ 1. Thư viện
+function veThuVien() {
+  const slug = truyenHienTai();
+  const { con, gioiHan } = luotCon();
+  const dsTruyen = cacTruyen();
+  let the = '';
+  let dsChuong = '';
+  if (!S.token) {
+    the = `<div class="hop-vang">${ICON.canh}<div>Chưa nối với GitHub. Vào <a href="#/cai-dat" style="text-decoration:underline">Cài đặt</a> và dán token để bắt đầu.</div></div>`;
+  }
+  if (slug) {
+    const chuong = cacChuong(slug);
+    const daTao = chuong.filter(k => S.coAm.has(k) || S.trangThai?.chuong?.[k]?.trang_thai === 'xong').length;
+    const tiep = (S.dangNghe && tachKhoa(S.dangNghe).slug === slug && S.coAm.has(S.dangNghe)) ? S.dangNghe
+      : chuong.find(k => S.coAm.has(k) && !S.tienDo[k]?.da_nghe);
+    let tienDo = '';
+    if (tiep) {
+      const td = S.tienDo[tiep] || {};
+      const dur = S.thoiLuongMay[tiep] || S.trangThai?.chuong?.[tiep]?.thoi_luong || 0;
+      const pt = dur ? Math.min(100, (td.vi_tri || 0) / dur * 100) : 0;
+      tienDo = `<div><div class="hang phu"><span>Chương ${esc(tachKhoa(tiep).so)}</span><span>${phut(td.vi_tri || 0)} / ${phut(dur)}</span></div>
+        <div class="thanh" style="margin-top:8px"><i style="width:${pt.toFixed(1)}%"></i></div></div>
+        <a class="nut" href="${duongChuong('nghe', tiep)}">${td.vi_tri > 3 ? 'Nghe tiếp' : 'Nghe'}</a>`;
+    }
+    the += `<div class="the">
+      <div style="display:flex;gap:14px;align-items:center">
+        <div class="bia">${ICON.trang(32)}</div>
+        <div style="min-width:0"><div class="ten-truyen">${esc(tenCua(slug))}</div>
+        <div class="phu" style="margin-top:4px">Giọng ${esc(S.cauHinh.giong)} · ${daTao} chương đã tạo</div></div>
+      </div>${tienDo}</div>`;
+    dsChuong = chuong.map(k => {
+      const tt = tinhTrang(k);
+      const href = tt.san ? duongChuong('nghe', k) : duongChuong('tao', k);
+      return `<a class="dong-chuong${k === S.dangNghe && tt.san ? ' dang' : ''}" href="${href}">
+        <span class="so-tron ${tt.mau}">${esc(tachKhoa(k).so)}</span>
+        <span class="ten">Chương ${esc(tachKhoa(k).so)}</span>
+        <span class="phu">${tt.dur ? phut(tt.dur) : ''}</span>
+        <span class="nhan-tt ${tt.mau}">${esc(tt.nhan)}</span></a>`;
+    }).join('') || '<div class="phu14" style="padding:12px">Chưa có chương nào. Bấm Thêm chương để dán chương đầu tiên.</div>';
+  } else if (S.token) {
+    dsChuong = '<div class="phu14" style="padding:12px">Chưa có truyện nào. Bấm Thêm chương để bắt đầu.</div>';
+  }
+  const chon = dsTruyen.length > 1 ? `<div class="chon-truyen">${dsTruyen.map(s =>
+    `<button data-truyen="${esc(s)}" class="${s === slug ? 'bat' : ''}">${esc(tenCua(s))}</button>`).join('')}</div>` : '';
+  const capNhat = S.loiMang ? `<span class="t-canh">${esc(S.loiMang)}</span>`
+    : S.capNhatLuc ? `Cập nhật lúc ${new Date(S.capNhatLuc).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : '';
+  view.innerHTML = `
+    <div class="hang"><h1>Thư viện</h1><a class="tron" href="#/cai-dat" aria-label="Cài đặt">${ICON.caiDat}</a></div>
+    <div class="vien-dau"><span class="cham${con ? '' : ' vang'}"></span>Hôm nay còn ${con}/${gioiHan} lượt tạo giọng</div>
+    ${chon}${the}
+    <div class="hang" style="margin-top:6px"><h2>Chương</h2><a class="nut-vien" href="#/them">${ICON.cong} Thêm chương</a></div>
+    <div class="ds">${dsChuong}</div>
+    <button class="chan" id="lam-moi" style="background:none;border:0;min-height:44px">${capNhat || ' '}</button>`;
+  view.querySelectorAll('[data-truyen]').forEach(b => b.onclick = () => { S.truyen = b.dataset.truyen; ls.dat('truyen', S.truyen); veLai({ batBuoc: true }); });
+  $('#lam-moi').onclick = () => dongBo({ imLang: false });
+}
+
+// ------------------------------------------------------------ 2. Thêm chương
+function veThem() {
+  const dsTruyen = cacTruyen();
+  const slug = truyenHienTai();
+  const ke = slug ? (Math.max(0, ...cacChuong(slug).map(k => Number(tachKhoa(k).so)).filter(isFinite)) + 1) : 1;
+  view.innerHTML = `
+    <div class="vien-trai"><a class="tron" href="#/" aria-label="Về thư viện">${ICON.lui}</a><h1 class="nho">Thêm chương</h1></div>
+    <div style="display:flex;gap:12px">
+      <div style="flex:1;min-width:0"><label class="nhan" for="truyen">Truyện</label>
+        <select id="truyen" class="o-nhap">
+          ${dsTruyen.map(s => `<option value="${esc(s)}" ${s === slug ? 'selected' : ''}>${esc(tenCua(s))}</option>`).join('')}
+          <option value="__moi" ${dsTruyen.length ? '' : 'selected'}>Truyện mới…</option>
+        </select></div>
+      <div style="width:96px"><label class="nhan" for="so-chuong">Chương số</label>
+        <input id="so-chuong" class="o-nhap" type="text" inputmode="decimal" value="${ke}" style="font-weight:600"></div>
+    </div>
+    <div id="o-ten-moi" class="${dsTruyen.length ? 'an' : ''}"><label class="nhan" for="ten-moi">Tên truyện mới</label>
+      <input id="ten-moi" class="o-nhap" type="text" placeholder="Ví dụ: Legendary Moonlight Sculptor"></div>
+    <div class="cot" style="flex:1"><label class="nhan" for="noi-dung" style="margin:0">Nội dung chương</label>
+      <textarea id="noi-dung" class="o-nhap" placeholder="Dán nội dung chương vào đây…"></textarea></div>
+    <div class="the" style="padding:14px 16px;gap:6px;border-radius:16px">
+      <div class="dong-tinh"><span>Ước tính</span><span id="uoc-tinh">Chưa có chữ</span></div>
+      <div class="dong-tinh"><span>Số lượt dùng</span><span id="so-luot">0 / còn ${luotCon().con} hôm nay</span></div>
+      <div class="phu" id="ghi-chu-luot" style="font-size:12px"></div>
+    </div>
+    <button class="nut lon" id="tao" disabled>Tạo âm thanh</button>`;
+  const chon = $('#truyen'), tenMoi = $('#o-ten-moi'), nd = $('#noi-dung');
+  chon.onchange = () => tenMoi.classList.toggle('an', chon.value !== '__moi');
+  const capNhat = () => {
+    const khoi = chiaDoan(nd.value, Number(S.cauHinh.do_dai_doan) || 4500);
+    const kt = khoi.reduce((a, k) => a + k.length, 0);
+    const { con } = luotCon();
+    $('#uoc-tinh').textContent = kt ? `~${so(kt)} ký tự · ~${Math.max(1, Math.round(kt / KY_TU_MOI_PHUT))} phút nghe` : 'Chưa có chữ';
+    $('#so-luot').textContent = `${khoi.length} / còn ${con} hôm nay`;
+    $('#ghi-chu-luot').textContent = khoi.length > con
+      ? `Hôm nay làm được ${con} đoạn, phần còn lại GitHub tự làm tiếp sau 15:15 hôm sau.`
+      : khoi.length ? 'Gửi xong là bạn khóa máy được, GitHub tự tạo âm thanh.' : '';
+    $('#tao').disabled = !khoi.length;
+  };
+  nd.oninput = capNhat;
+  $('#tao').onclick = async () => {
+    const g = gh();
+    if (!g) { bao('Vào Cài đặt dán token GitHub trước.'); return; }
+    let s = chon.value, ten;
+    if (s === '__moi') {
+      ten = $('#ten-moi').value.trim();
+      if (!ten) { bao('Nhập tên truyện.'); return; }
+      s = taoSlug(ten);
+    }
+    const soCh = $('#so-chuong').value.trim().replace(',', '.');
+    if (!/^\d+(\.\d+)?$/.test(soCh)) { bao('Số chương chỉ gồm chữ số.'); return; }
+    const khoa = `${s}/${soCh}`;
+    if ((S.hangDoi.includes(khoa) || S.coAm.has(khoa)) && !confirm(`Chương ${soCh} đã có. Thay bằng nội dung mới?`)) return;
+    const nut = $('#tao');
+    nut.disabled = true; nut.textContent = 'Đang gửi lên GitHub…';
+    try {
+      if (ten) {
+        await g.ghi(`queue/${s}/info.json`, JSON.stringify({ ten }, null, 1) + '\n', `Thêm truyện ${ten}`);
+        S.tenTruyen[s] = ten; ls.dat('tenTruyen', S.tenTruyen);
+      }
+      await g.ghi(`queue/${s}/${soCh}.txt`, nd.value, `Thêm chương ${soCh}`);
+      if (S.coAm.has(khoa)) { await db.xoa('am_thanh', khoa); S.coAm.delete(khoa); }
+      if (!S.hangDoi.includes(khoa)) S.hangDoi.push(khoa);
+      if (S.trangThai?.chuong?.[khoa]) delete S.trangThai.chuong[khoa];
+      S.truyen = s; ls.dat('truyen', s);
+      bao('Đã gửi. Bạn có thể khóa máy.');
+      di(duongChuong('tao', khoa));
+      setTimeout(() => dongBo(), 4000);
+    } catch (e) {
+      bao(e.message, 6000);
+      nut.disabled = false; nut.textContent = 'Tạo âm thanh';
+    }
+  };
+}
+
+// ------------------------------------------------------------ 3. Đang tạo
+function veTao({ khoa }) {
+  const { slug, so: soCh } = tachKhoa(khoa);
+  const st = S.trangThai?.chuong?.[khoa];
+  if (S.coAm.has(khoa)) { di(duongChuong('nghe', khoa)); return; }
+  const tong = st?.tong_doan || 0, xong = st?.xong_doan || 0;
+  const tt = st?.trang_thai || 'cho';
+  const xongHet = tt === 'xong';
+  const buoc = [];
+  for (let i = 1; i <= tong; i++) {
+    const daXong = xongHet || i <= xong;
+    const dang = !daXong && tt === 'dang_tao' && i === (st?.dang_doan || xong + 1);
+    const ghi = daXong ? 'Xong' : dang ? 'Đang tạo…' : tt === 'het_luot' ? 'Chờ lượt mới' : tt === 'loi' && i === xong + 1 ? 'Lỗi' : 'Chờ';
+    buoc.push({ dau: daXong ? '✓' : String(i), lop: daXong ? 'xong' : dang ? 'dang' : '', ten: `Đoạn ${i}`, ghi });
+  }
+  buoc.push({ dau: xongHet ? '✓' : String(tong + 1), lop: xongHet ? 'xong' : '', ten: 'Ghép và đổi sang MP3', ghi: xongHet ? 'Xong' : 'Chờ' });
+  const dangTai = S.dangTai.has(khoa);
+  buoc.push({ dau: String(tong + 2), lop: dangTai ? 'dang' : '', ten: 'Tải về iPhone', ghi: dangTai ? 'Đang tải…' : xongHet && !st?.tren_github ? 'Nhập từ OneDrive' : 'Chờ' });
+  const pt = tong ? (xongHet ? 100 : xong / tong * 100) : 0;
+  let hop;
+  if (tt === 'loi') hop = `<div class="hop-vang">${ICON.canh}<div>${esc(st.loi || 'Có lỗi khi tạo.')} GitHub sẽ thử lại ở lần chạy sau.</div></div>`;
+  else if (tt === 'chua_co_khoa') hop = `<div class="hop-vang">${ICON.canh}<div>GitHub chưa có khóa Gemini. Thêm secret GEMINI_API_KEY vào repo nghe-truyen-data.</div></div>`;
+  else if (tt === 'het_luot') hop = `<div class="hop-vang">${ICON.canh}<div>Hết lượt Gemini hôm nay. GitHub tự làm tiếp sau 15:15, bạn không cần mở app.</div></div>`;
+  else if (xongHet && !st?.tren_github) hop = `<div class="hop-vang">${ICON.canh}<div>Bản MP3 đã nằm trong OneDrive, thư mục Nghe Truyen. Vào Cài đặt, chọn Nhập MP3 từ Tệp để đưa vào app.</div></div>`;
+  else hop = `<div class="hop-xanh">${ICON.khoa}<div>Bạn có thể khóa máy hoặc đóng app. GitHub tạo tiếp kể cả khi điện thoại tắt, xong thì app tự tải về lần mở sau.</div></div>`;
+  const choChay = !st;
+  view.innerHTML = `
+    <div class="vien-trai"><a class="tron" href="#/" aria-label="Về thư viện">${ICON.lui}</a><div style="flex:1"></div></div>
+    <div><h1>${xongHet ? 'Đã tạo xong' : 'Đang tạo'} Chương ${esc(soCh)}</h1>
+      <div class="phu14" style="margin-top:6px">${esc(tenCua(slug))} · giọng ${esc(S.cauHinh.giong)}</div></div>
+    <div class="the" style="padding:20px">
+      <div class="hang" style="align-items:baseline"><span class="so-lon">${tong ? `${xongHet ? tong : xong}/${tong}` : '…'}</span>
+        <span class="phu14">${choChay ? 'đang chờ GitHub nhận' : 'đoạn đã xong'}</span></div>
+      <div class="thanh day"><i style="width:${pt}%"></i></div>
+    </div>
+    <div class="ds">${tong ? buoc.map(b => `<div class="buoc"><span class="dau ${b.lop}">${b.dau}</span><span class="ten">${esc(b.ten)}</span><span class="phu">${esc(b.ghi)}</span></div>`).join('')
+      : '<div class="phu14" style="padding:4px">GitHub thường nhận việc trong vòng một phút.</div>'}</div>
+    ${hop}
+    <div class="day-duoi">
+      ${xong && !xongHet ? '<button class="nut lon" id="nghe-thu">Nghe thử phần đã xong</button>' : ''}
+      <a class="nut lon rong" href="#/">Về thư viện</a>
+      <button class="nut do" id="xoa-chuong">Xóa chương này</button>
+    </div>`;
+  const nt = $('#nghe-thu');
+  if (nt) nt.onclick = async () => {
+    nt.disabled = true; nt.textContent = 'Đang tải phần đã xong…';
+    try {
+      const g = gh();
+      const phan = [];
+      for (let i = 1; i <= xong; i++) phan.push(await g.docBlob(`doan/${khoa}/${i}.mp3`, 'kho-tam'));
+      if (S.tam) URL.revokeObjectURL(S.tam.url);
+      S.tam = { khoa, url: URL.createObjectURL(new Blob(phan, { type: 'audio/mpeg' })) };
+      di(duongChuong('nghe', khoa));
+    } catch (e) { bao(e.message); nt.disabled = false; nt.textContent = 'Nghe thử phần đã xong'; }
+  };
+  $('#xoa-chuong').onclick = async () => {
+    if (!confirm(`Xóa Chương ${soCh}? Phần đã tạo trên GitHub cũng bị xóa (bản trên OneDrive vẫn giữ).`)) return;
+    try {
+      await gh().xoa(`queue/${khoa}.txt`, `Xóa chương ${soCh}`);
+      S.hangDoi = S.hangDoi.filter(k => k !== khoa);
+      if (S.trangThai?.chuong) delete S.trangThai.chuong[khoa];
+      bao('Đã xóa.'); di('#/');
+    } catch (e) { bao(e.message); }
+  };
+}
+
+// ------------------------------------------------------------ 4. Trình phát
+async function napChuong(khoa, { phat = false } = {}) {
+  let url;
+  const tam = S.tam && S.tam.khoa === khoa && !S.coAm.has(khoa);
+  if (tam) url = S.tam.url;
+  else {
+    const blob = await db.lay('am_thanh', khoa);
+    if (!blob) { bao('Chương này chưa có trong máy.'); return false; }
+    if (am.dataset.url && am.dataset.url !== S.tam?.url) URL.revokeObjectURL(am.dataset.url);
+    url = URL.createObjectURL(blob);
+  }
+  luuViTri();
+  S.khoaDangPhat = khoa;
+  am.dataset.tam = tam ? '1' : '';
+  am.dataset.url = url;
+  am.src = url;
+  am.load();
+  const td = S.tienDo[khoa];
+  await new Promise(ok => { am.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 4000); });
+  if (!tam && td?.vi_tri && !td.da_nghe && td.vi_tri < (am.duration || Infinity) - 2) am.currentTime = td.vi_tri;
+  am.defaultPlaybackRate = am.playbackRate = S.tocDo;
+  am.preservesPitch = true;
+  if (!tam) { S.dangNghe = khoa; ls.dat('dangNghe', khoa); }
+  capNhatMediaSession();
+  if (phat) { try { await am.play(); } catch (e) {} }
+  return true;
+}
+
+function chuongKe(khoa, buoc) {
+  const ds = cacChuong(tachKhoa(khoa).slug).filter(k => S.coAm.has(k));
+  const i = ds.indexOf(khoa);
+  return i < 0 ? null : ds[i + buoc] || null;
+}
+
+let luuLanCuoi = 0;
+async function luuViTri(batBuoc = true) {
+  const k = S.khoaDangPhat;
+  if (!k || am.dataset.tam || !isFinite(am.currentTime)) return;
+  const now = Date.now();
+  if (!batBuoc && now - luuLanCuoi < 5000) return;
+  luuLanCuoi = now;
+  const cu = S.tienDo[k] || {};
+  const dur = isFinite(am.duration) ? am.duration : cu.thoi_luong;
+  const v = { ...cu, vi_tri: am.currentTime, thoi_luong: dur, cap_nhat: now };
+  if (dur && am.currentTime > dur * 0.97) v.da_nghe = true;
+  S.tienDo[k] = v;
+  if (dur) S.thoiLuongMay[k] = dur;
+  try { await db.dat('tien_do', k, v); } catch (e) {}
+}
+
+function capNhatMediaSession() {
+  if (!('mediaSession' in navigator) || !S.khoaDangPhat) return;
+  const { slug, so: soCh } = tachKhoa(S.khoaDangPhat);
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: `Chương ${soCh}`, artist: tenCua(slug), album: 'Nghe Truyện',
+    artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }],
+  });
+}
+function capNhatViTriMedia() {
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+  if (!isFinite(am.duration) || !am.duration) return;
+  try { navigator.mediaSession.setPositionState({ duration: am.duration, playbackRate: am.playbackRate, position: Math.min(am.currentTime, am.duration) }); } catch (e) {}
+}
+function caiMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  const dat = (ten, fn) => { try { ms.setActionHandler(ten, fn); } catch (e) {} };
+  dat('play', () => am.play());
+  dat('pause', () => am.pause());
+  dat('seekbackward', d => { am.currentTime = Math.max(0, am.currentTime - (d?.seekOffset || 15)); });
+  dat('seekforward', d => { am.currentTime = Math.min(am.duration || 0, am.currentTime + (d?.seekOffset || 15)); });
+  dat('seekto', d => { if (d?.seekTime != null) am.currentTime = d.seekTime; });
+  dat('previoustrack', () => sangChuong(-1));
+  dat('nexttrack', () => sangChuong(1));
+}
+async function sangChuong(buoc) {
+  if (!S.khoaDangPhat) return;
+  const k = chuongKe(S.khoaDangPhat, buoc);
+  if (!k) { bao(buoc > 0 ? 'Chưa có chương sau trong máy.' : 'Đây là chương đầu.'); return; }
+  const dangPhat = !am.paused;
+  await napChuong(k, { phat: dangPhat || buoc > 0 });
+  if (tuyen().ten === 'nghe') history.replaceState(null, '', duongChuong('nghe', k));
+  veLai({ batBuoc: true });
+}
+
+function nhanHenGio() {
+  const h = S.henGio;
+  if (!h.kieu) return 'Hẹn giờ tắt';
+  if (h.kieu === 'chuong') return 'Tắt khi hết chương';
+  const con = Math.max(0, h.het - Date.now());
+  return `Tắt sau ${Math.ceil(con / 60000)} phút`;
+}
+
+async function veNghe({ khoa }) {
+  const { slug, so: soCh } = tachKhoa(khoa);
+  const tam = S.tam && S.tam.khoa === khoa && !S.coAm.has(khoa);
+  if (!S.coAm.has(khoa) && !tam) { di(duongChuong('tao', khoa)); return; }
+  if (S.khoaDangPhat !== khoa) await napChuong(khoa);
+  const ke = chuongKe(khoa, 1);
+  const dangPhat = !am.paused;
+  view.innerHTML = `
+    <div class="hang"><a class="tron" href="#/" aria-label="Về thư viện">${ICON.xuong}</a>
+      <div style="font-size:15px;font-weight:600">${tam ? 'Nghe thử' : 'Đang phát'}</div>
+      <button class="tron" id="xuat" aria-label="Lưu MP3 ra Tệp" ${tam ? 'style="visibility:hidden"' : ''}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg></button></div>
+    <div class="anh-bia">${ICON.trang(120)}</div>
+    <div class="giua"><h1 class="nho">Chương ${esc(soCh)}</h1><div class="phu14" style="margin-top:6px">${esc(tenCua(slug))}${tam ? ' · phần đã xong' : ''}</div></div>
+    <div><input type="range" class="tua" id="tua" min="0" max="1000" step="1" value="0" aria-label="Vị trí nghe">
+      <div class="hang phu" style="margin-top:4px"><span id="da-nghe">0:00</span><span id="con-lai">-0:00</span></div></div>
+    <div class="dieu-khien">
+      <button class="dk vong" id="lui15" aria-label="Lùi 15 giây">-15</button>
+      <button class="dk" id="truoc" aria-label="Chương trước">${ICON.truoc}</button>
+      <button class="dk phat" id="phat" aria-label="${dangPhat ? 'Tạm dừng' : 'Phát'}">${dangPhat ? ICON.dung : ICON.phat}</button>
+      <button class="dk" id="sau" aria-label="Chương sau">${ICON.sau}</button>
+      <button class="dk vong" id="toi15" aria-label="Tới 15 giây">+15</button>
+    </div>
+    <div class="hai-nut">
+      <button class="nut-nho" id="toc-do" aria-label="Đổi tốc độ">Tốc độ ${String(S.tocDo).replace('.', ',')}x</button>
+      <button class="nut-nho ${S.henGio.kieu ? 'bat' : ''}" id="hen-gio">${nhanHenGio()}</button>
+    </div>
+    ${ke ? `<button class="tiep-theo" id="tiep-theo"><span class="phu14">Tiếp theo</span>
+      <span style="font-size:15px;font-weight:600">Chương ${esc(tachKhoa(ke).so)}${S.thoiLuongMay[ke] || S.trangThai?.chuong?.[ke]?.thoi_luong ? ' · ' + phut(S.thoiLuongMay[ke] || S.trangThai.chuong[ke].thoi_luong) : ''}</span></button>` : ''}`;
+  $('#phat').onclick = () => (am.paused ? am.play() : am.pause());
+  $('#lui15').onclick = () => { am.currentTime = Math.max(0, am.currentTime - 15); };
+  $('#toi15').onclick = () => { am.currentTime = Math.min(am.duration || 0, am.currentTime + 15); };
+  $('#truoc').onclick = () => sangChuong(-1);
+  $('#sau').onclick = () => sangChuong(1);
+  if ($('#tiep-theo')) $('#tiep-theo').onclick = () => sangChuong(1);
+  $('#toc-do').onclick = () => {
+    const i = (TOC_DO.indexOf(S.tocDo) + 1) % TOC_DO.length;
+    S.tocDo = TOC_DO[i]; ls.dat('tocDo', S.tocDo);
+    am.defaultPlaybackRate = am.playbackRate = S.tocDo;
+    $('#toc-do').textContent = `Tốc độ ${String(S.tocDo).replace('.', ',')}x`;
+    capNhatViTriMedia();
+  };
+  $('#hen-gio').onclick = () => {
+    const i = (HEN_GIO.indexOf(S.henGio.kieu) + 1) % HEN_GIO.length;
+    const kieu = HEN_GIO[i];
+    S.henGio = { kieu, het: typeof kieu === 'number' && kieu ? Date.now() + kieu * 60000 : 0 };
+    $('#hen-gio').textContent = nhanHenGio();
+    $('#hen-gio').classList.toggle('bat', !!kieu);
+  };
+  const tua = $('#tua');
+  tua.oninput = () => { if (am.duration) { am.currentTime = tua.value / 1000 * am.duration; capNhatThanhTua(); } };
+  $('#xuat').onclick = () => xuatTep(khoa);
+  if (!tam) chuanBiXuat(khoa);
+  capNhatThanhTua();
+}
+
+function capNhatThanhTua() {
+  const tua = $('#tua');
+  if (!tua) return;
+  const dur = am.duration || 0;
+  const p = dur ? am.currentTime / dur : 0;
+  if (document.activeElement !== tua) tua.value = Math.round(p * 1000);
+  tua.style.setProperty('--p', (p * 100).toFixed(2) + '%');
+  $('#da-nghe').textContent = phut(am.currentTime);
+  $('#con-lai').textContent = '-' + phut(dur - am.currentTime);
+}
+
+// Chuẩn bị sẵn tệp khi mở trình phát, để nút chia sẻ gọi được ngay trong lúc bấm (Safari đòi vậy).
+let tepXuat = null;
+async function chuanBiXuat(khoa) {
+  tepXuat = null;
+  const blob = await db.lay('am_thanh', khoa);
+  if (!blob) return;
+  const { slug, so: soCh } = tachKhoa(khoa);
+  const ten = `${tenCua(slug)} - Chuong ${soCh}.mp3`.replace(/[\\/:*?"<>|]/g, ' ');
+  tepXuat = { khoa, tep: new File([blob], ten, { type: 'audio/mpeg' }) };
+}
+async function xuatTep(khoa) {
+  if (!tepXuat || tepXuat.khoa !== khoa) await chuanBiXuat(khoa);
+  if (!tepXuat) return;
+  const tep = tepXuat.tep, ten = tep.name;
+  if (navigator.canShare && navigator.canShare({ files: [tep] })) {
+    try { await navigator.share({ files: [tep], title: ten }); } catch (e) {}
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(tep); a.download = ten; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+am.addEventListener('timeupdate', () => {
+  if (tuyen().ten === 'nghe') capNhatThanhTua();
+  luuViTri(false);
+  const h = S.henGio;
+  if (typeof h.kieu === 'number' && h.kieu && Date.now() >= h.het) {
+    am.pause(); S.henGio = { kieu: 0, het: 0 };
+    if (tuyen().ten === 'nghe') veLai({ batBuoc: true });
+  }
+});
+am.addEventListener('play', () => { capNhatViTriMedia(); if (tuyen().ten === 'nghe') { const b = $('#phat'); if (b) { b.innerHTML = ICON.dung; b.setAttribute('aria-label', 'Tạm dừng'); } } });
+am.addEventListener('pause', () => { luuViTri(); if (tuyen().ten === 'nghe') { const b = $('#phat'); if (b) { b.innerHTML = ICON.phat; b.setAttribute('aria-label', 'Phát'); } } });
+am.addEventListener('ratechange', capNhatViTriMedia);
+am.addEventListener('loadedmetadata', capNhatViTriMedia);
+am.addEventListener('seeked', () => { capNhatViTriMedia(); luuViTri(); });
+am.addEventListener('ended', async () => {
+  const k = S.khoaDangPhat;
+  if (k && !am.dataset.tam) {
+    const v = { ...(S.tienDo[k] || {}), vi_tri: 0, da_nghe: true, thoi_luong: am.duration, cap_nhat: Date.now() };
+    S.tienDo[k] = v;
+    try { await db.dat('tien_do', k, v); } catch (e) {}
+  }
+  if (S.henGio.kieu === 'chuong') { S.henGio = { kieu: 0, het: 0 }; veLai({ batBuoc: true }); return; }
+  const ke = k && !am.dataset.tam ? chuongKe(k, 1) : null;
+  if (ke) {
+    await napChuong(ke, { phat: true });
+    if (tuyen().ten === 'nghe') history.replaceState(null, '', duongChuong('nghe', ke));
+  }
+  veLai({ batBuoc: true });
+});
+
+// ------------------------------------------------------------ 5. Cài đặt
+async function veCaiDat() {
+  const ch = S.cauHinh;
+  const od = S.trangThai?.onedrive;
+  const odDong = !S.trangThai ? 'Chưa có thông tin từ GitHub'
+    : od?.ok ? 'Đã nối, MP3 được chép vào thư mục Nghe Truyen' : (od?.loi || 'Chưa nối');
+  view.innerHTML = `
+    <div class="vien-trai"><a class="tron" href="#/" aria-label="Về thư viện">${ICON.lui}</a><h1 class="nho">Cài đặt</h1></div>
+    <div class="cot" style="gap:8px">
+      <label class="nhan" for="token" style="margin:0">Token GitHub</label>
+      <input id="token" class="o-nhap" type="password" placeholder="Dán token GitHub vào đây" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(S.token)}">
+      <div class="ghi-chu">Token chỉ lưu trong máy này và chỉ gửi tới GitHub. Khóa Gemini nằm trong Secrets của repo, không nằm trên điện thoại.</div>
+      <details><summary class="phu" style="min-height:32px;padding-top:6px">Repo dữ liệu</summary>
+        <input id="repo" class="o-nhap" type="text" autocapitalize="off" spellcheck="false" value="${esc(S.repo)}" style="margin-top:6px"></details>
+      <button class="nut" id="luu-token">Lưu và kiểm tra kết nối</button>
+    </div>
+    <div class="bang">
+      <div class="dong"><span>Mô hình</span><input id="ch-mo-hinh" value="${esc(ch.mo_hinh)}" autocapitalize="off" spellcheck="false" style="color:var(--phu)"></div>
+      <div class="dong"><span>Giọng đọc</span><input id="ch-giong" value="${esc(ch.giong)}" autocapitalize="off" spellcheck="false" style="color:var(--nhan)"></div>
+      <div class="dong"><span>Độ dài mỗi lần gọi</span><input id="ch-do-dai" inputmode="numeric" value="${esc(ch.do_dai_doan)}"></div>
+      <div class="dong"><span>Giới hạn mỗi ngày</span><input id="ch-gioi-han" inputmode="numeric" value="${esc(ch.gioi_han_ngay)}"></div>
+    </div>
+    <button class="nut rong" id="luu-cau-hinh">Lưu cài đặt giọng lên GitHub</button>
+    <div class="the" style="border-radius:18px;gap:12px">
+      <div class="hang" style="align-items:baseline"><span style="font-size:14px;font-weight:600">Âm thanh đã lưu</span><span class="phu" id="dung-luong">Đang tính…</span></div>
+      <div class="thanh"><i id="thanh-dl" style="width:0%"></i></div>
+      <button class="nut rong" id="xoa-da-nghe">Xóa các chương đã nghe</button>
+      <label class="nut rong" for="nhap-mp3" style="cursor:pointer">Nhập MP3 từ Tệp (OneDrive)</label>
+      <input id="nhap-mp3" type="file" accept="audio/mpeg,.mp3" multiple class="an">
+      <div class="ghi-chu">Tên tệp cần có số chương, ví dụ "Chuong 12.mp3". Tệp được nhập vào truyện đang xem.</div>
+    </div>
+    <div class="the" style="border-radius:18px;gap:6px">
+      <div class="dong-tinh"><span>OneDrive</span><span class="${od?.ok ? 't-nhan' : 't-canh'}" style="font-weight:600">${esc(odDong)}</span></div>
+      <div class="dong-tinh"><span>Giữ dữ liệu lâu dài</span><span id="ben">…</span></div>
+    </div>
+    <div class="ghi-chu" style="margin-top:auto">Gói miễn phí của Gemini cho ${esc(ch.gioi_han_ngay)} lượt tạo giọng mỗi ngày. Hết lượt, GitHub giữ phần đã xong và tự làm tiếp sau 15:15 hôm sau.</div>`;
+
+  $('#luu-token').onclick = async () => {
+    S.token = $('#token').value.trim(); S.repo = $('#repo').value.trim() || REPO_MAC_DINH;
+    ls.dat('token', S.token); ls.dat('repo', S.repo);
+    if (!S.token) { bao('Đã xóa token khỏi máy.'); return; }
+    try {
+      const r = await gh().kiemTra();
+      if (!r.permissions?.push && r.permissions) throw new Error('Token chỉ đọc được, cần quyền Read and write.');
+      bao('Đã nối với GitHub.');
+      dongBo();
+    } catch (e) { bao(e.message, 6000); }
+  };
+  $('#luu-cau-hinh').onclick = async () => {
+    if (!gh()) { bao('Dán token GitHub trước.'); return; }
+    const moi = {
+      ...S.cauHinh,
+      mo_hinh: $('#ch-mo-hinh').value.trim() || CAU_HINH_MAC_DINH.mo_hinh,
+      giong: $('#ch-giong').value.trim() || CAU_HINH_MAC_DINH.giong,
+      do_dai_doan: Math.min(8000, Math.max(500, parseInt($('#ch-do-dai').value, 10) || 4500)),
+      gioi_han_ngay: Math.min(1000, Math.max(1, parseInt($('#ch-gioi-han').value, 10) || 10)),
+    };
+    try {
+      await gh().ghi('cau-hinh.json', JSON.stringify(moi, null, 1) + '\n', 'Đổi cài đặt giọng');
+      S.cauHinh = moi; ls.dat('cauHinh', moi);
+      bao('Đã lưu. Chương tạo sau sẽ dùng cài đặt mới.');
+    } catch (e) { bao(e.message); }
+  };
+  $('#xoa-da-nghe').onclick = async () => {
+    const ds = [...S.coAm].filter(k => S.tienDo[k]?.da_nghe && k !== S.khoaDangPhat);
+    if (!ds.length) { bao('Chưa có chương nào nghe xong.'); return; }
+    if (!confirm(`Xóa ${ds.length} chương đã nghe khỏi máy? Bản trên OneDrive vẫn giữ.`)) return;
+    for (const k of ds) { await db.xoa('am_thanh', k); S.coAm.delete(k); }
+    bao(`Đã xóa ${ds.length} chương.`);
+    tinhDungLuong();
+  };
+  $('#nhap-mp3').onchange = async e => {
+    const slug = truyenHienTai();
+    if (!slug) { bao('Thêm một truyện trước.'); return; }
+    let n = 0;
+    for (const f of e.target.files) {
+      const m = f.name.match(/(\d+(?:[.,]\d+)?)(?!.*\d)/);
+      if (!m) continue;
+      const k = `${slug}/${m[1].replace(',', '.')}`;
+      await db.dat('am_thanh', k, new Blob([f], { type: 'audio/mpeg' }));
+      S.coAm.add(k); n++;
+    }
+    bao(n ? `Đã nhập ${n} chương vào ${tenCua(slug)}.` : 'Không thấy số chương trong tên tệp.');
+    tinhDungLuong();
+  };
+  tinhDungLuong();
+  if (navigator.storage?.persisted) {
+    const ben = await navigator.storage.persisted();
+    $('#ben') && ($('#ben').textContent = ben ? 'Đã bật' : 'Chưa, nên xuất MP3 quan trọng ra Tệp');
+  }
+}
+
+async function tinhDungLuong() {
+  let tong = 0;
+  const tat = await db.tatCa('am_thanh');
+  for (const b of Object.values(tat)) tong += b?.size || 0;
+  const n = Object.keys(tat).length;
+  const el = $('#dung-luong');
+  if (!el) return;
+  el.textContent = `${n} chương · ${(tong / 1048576).toFixed(0)} MB`;
+  if (navigator.storage?.estimate) {
+    const { quota } = await navigator.storage.estimate();
+    if (quota) $('#thanh-dl').style.width = Math.min(100, tong / quota * 100).toFixed(1) + '%';
+  }
+}
+
+// ------------------------------------------------------------ khởi động
+async function batDau() {
+  caiMediaSession();
+  try { await navigator.storage?.persist?.(); } catch (e) {}
+  await napMay();
+  window.addEventListener('hashchange', () => veLai({ batBuoc: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') luuViTri();
+    else dongBo();
+  });
+  window.addEventListener('pagehide', () => luuViTri());
+  veLai({ batBuoc: true });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  await dongBo();
+  henLaiDongBo();
+}
+batDau();
