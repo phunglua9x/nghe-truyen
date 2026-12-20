@@ -122,7 +122,7 @@ function tinhTrang(khoa) {
   if (st.trang_thai === 'xong') {
     if (S.dangTai.has(khoa)) return { nhan: 'Đang tải về', mau: 't-canh', dur };
     if (st.tren_github) return { nhan: 'Chờ tải về', mau: 't-canh', dur };
-    return { nhan: 'Trên OneDrive', mau: 't-phu', dur };
+    return { nhan: 'Trên Google Drive', mau: 't-phu', dur };
   }
   if (st.trang_thai === 'dang_tao') return { nhan: `Đang tạo ${st.xong_doan || 0}/${st.tong_doan || '?'}`, mau: 't-canh', dur };
   if (st.trang_thai === 'het_luot') return { nhan: `Chờ lượt ${st.xong_doan || 0}/${st.tong_doan || '?'}`, mau: 't-canh', dur };
@@ -203,7 +203,7 @@ async function taiChuongMoi() {
   }
 }
 
-// Báo cho GitHub biết iPhone đã có bản nào, để bộ tạo xóa MP3 khỏi GitHub sau khi đã lên OneDrive.
+// Báo cho GitHub biết iPhone đã có bản nào, để bộ tạo xóa MP3 khỏi GitHub sau khi đã lên Google Drive.
 async function baoDaTai(ds) {
   const g = gh();
   const daBao = new Set(ls.lay('daBao', []));
@@ -403,13 +403,13 @@ function veTao({ khoa }) {
   }
   buoc.push({ dau: xongHet ? '✓' : String(tong + 1), lop: xongHet ? 'xong' : '', ten: 'Ghép và đổi sang MP3', ghi: xongHet ? 'Xong' : 'Chờ' });
   const dangTai = S.dangTai.has(khoa);
-  buoc.push({ dau: String(tong + 2), lop: dangTai ? 'dang' : '', ten: 'Tải về iPhone', ghi: dangTai ? 'Đang tải…' : xongHet && !st?.tren_github ? 'Nhập từ OneDrive' : 'Chờ' });
+  buoc.push({ dau: String(tong + 2), lop: dangTai ? 'dang' : '', ten: 'Tải về iPhone', ghi: dangTai ? 'Đang tải…' : xongHet && !st?.tren_github ? 'Nhập từ Google Drive' : 'Chờ' });
   const pt = tong ? (xongHet ? 100 : xong / tong * 100) : 0;
   let hop;
   if (tt === 'loi') hop = `<div class="hop-vang">${ICON.canh}<div>${esc(st.loi || 'Có lỗi khi tạo.')} GitHub sẽ thử lại ở lần chạy sau.</div></div>`;
   else if (tt === 'chua_co_khoa') hop = `<div class="hop-vang">${ICON.canh}<div>GitHub chưa có khóa Gemini. Thêm secret GEMINI_API_KEY vào repo nghe-truyen-data.</div></div>`;
   else if (tt === 'het_luot') hop = `<div class="hop-vang">${ICON.canh}<div>Hết lượt Gemini hôm nay. GitHub tự làm tiếp sau 15:15, bạn không cần mở app.</div></div>`;
-  else if (xongHet && !st?.tren_github) hop = `<div class="hop-vang">${ICON.canh}<div>Bản MP3 đã nằm trong OneDrive, thư mục Nghe Truyen. Vào Cài đặt, chọn Nhập MP3 từ Tệp để đưa vào app.</div></div>`;
+  else if (xongHet && !st?.tren_github) hop = `<div class="hop-vang">${ICON.canh}<div>Bản MP3 đã nằm trong Google Drive, thư mục Nghe Truyen. Vào Cài đặt, chọn Nhập MP3 từ Tệp để đưa vào app.</div></div>`;
   else hop = `<div class="hop-xanh">${ICON.khoa}<div>Bạn có thể khóa máy hoặc đóng app. GitHub tạo tiếp kể cả khi điện thoại tắt, xong thì app tự tải về lần mở sau.</div></div>`;
   const choChay = !st;
   view.innerHTML = `
@@ -442,7 +442,7 @@ function veTao({ khoa }) {
     } catch (e) { bao(e.message); nt.disabled = false; nt.textContent = 'Nghe thử phần đã xong'; }
   };
   $('#xoa-chuong').onclick = async () => {
-    if (!confirm(`Xóa Chương ${soCh}? Phần đã tạo trên GitHub cũng bị xóa (bản trên OneDrive vẫn giữ).`)) return;
+    if (!confirm(`Xóa Chương ${soCh}? Phần đã tạo trên GitHub cũng bị xóa (bản trên Google Drive vẫn giữ).`)) return;
     try {
       await gh().xoa(`queue/${khoa}.txt`, `Xóa chương ${soCh}`);
       S.hangDoi = S.hangDoi.filter(k => k !== khoa);
@@ -667,7 +667,7 @@ am.addEventListener('ended', async () => {
 // ------------------------------------------------------------ 5. Cài đặt
 async function veCaiDat() {
   const ch = S.cauHinh;
-  const od = S.trangThai?.onedrive;
+  const od = S.trangThai?.luu_tru;
   const odDong = !S.trangThai ? 'Chưa có thông tin từ GitHub'
     : od?.ok ? 'Đã nối, MP3 được chép vào thư mục Nghe Truyen' : (od?.loi || 'Chưa nối');
   view.innerHTML = `
@@ -691,12 +691,12 @@ async function veCaiDat() {
       <div class="hang" style="align-items:baseline"><span style="font-size:14px;font-weight:600">Âm thanh đã lưu</span><span class="phu" id="dung-luong">Đang tính…</span></div>
       <div class="thanh"><i id="thanh-dl" style="width:0%"></i></div>
       <button class="nut rong" id="xoa-da-nghe">Xóa các chương đã nghe</button>
-      <label class="nut rong" for="nhap-mp3" style="cursor:pointer">Nhập MP3 từ Tệp (OneDrive)</label>
+      <label class="nut rong" for="nhap-mp3" style="cursor:pointer">Nhập MP3 từ Tệp (Google Drive)</label>
       <input id="nhap-mp3" type="file" accept="audio/mpeg,.mp3" multiple class="an">
       <div class="ghi-chu">Tên tệp cần có số chương, ví dụ "Chuong 12.mp3". Tệp được nhập vào truyện đang xem.</div>
     </div>
     <div class="the" style="border-radius:18px;gap:6px">
-      <div class="dong-tinh"><span>OneDrive</span><span class="${od?.ok ? 't-nhan' : 't-canh'}" style="font-weight:600">${esc(odDong)}</span></div>
+      <div class="dong-tinh"><span>Google Drive</span><span class="${od?.ok ? 't-nhan' : 't-canh'}" style="font-weight:600">${esc(odDong)}</span></div>
       <div class="dong-tinh"><span>Giữ dữ liệu lâu dài</span><span id="ben">…</span></div>
     </div>
     <div class="ghi-chu" style="margin-top:auto">Gói miễn phí của Gemini cho ${esc(ch.gioi_han_ngay)} lượt tạo giọng mỗi ngày. Hết lượt, GitHub giữ phần đã xong và tự làm tiếp sau 15:15 hôm sau.</div>`;
@@ -730,7 +730,7 @@ async function veCaiDat() {
   $('#xoa-da-nghe').onclick = async () => {
     const ds = [...S.coAm].filter(k => S.tienDo[k]?.da_nghe && k !== S.khoaDangPhat);
     if (!ds.length) { bao('Chưa có chương nào nghe xong.'); return; }
-    if (!confirm(`Xóa ${ds.length} chương đã nghe khỏi máy? Bản trên OneDrive vẫn giữ.`)) return;
+    if (!confirm(`Xóa ${ds.length} chương đã nghe khỏi máy? Bản trên Google Drive vẫn giữ.`)) return;
     for (const k of ds) { await db.xoa('am_thanh', k); S.coAm.delete(k); }
     bao(`Đã xóa ${ds.length} chương.`);
     tinhDungLuong();
