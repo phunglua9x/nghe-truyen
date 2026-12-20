@@ -167,6 +167,7 @@ async function dongBo({ imLang = true } = {}) {
       dangDongBo = null;
     }
     veLai();
+    if (tuyen().ten === 'caiDat') veDrive();
     taiChuongMoi();
   })();
   return dangDongBo;
@@ -667,9 +668,6 @@ am.addEventListener('ended', async () => {
 // ------------------------------------------------------------ 5. Cài đặt
 async function veCaiDat() {
   const ch = S.cauHinh;
-  const od = S.trangThai?.luu_tru;
-  const odDong = !S.trangThai ? 'Chưa có thông tin từ GitHub'
-    : od?.ok ? 'Đã nối, MP3 được chép vào thư mục Nghe Truyen' : (od?.loi || 'Chưa nối');
   view.innerHTML = `
     <div class="vien-trai"><a class="tron" href="#/" aria-label="Về thư viện">${ICON.lui}</a><h1 class="nho">Cài đặt</h1></div>
     <div class="cot" style="gap:8px">
@@ -695,10 +693,8 @@ async function veCaiDat() {
       <input id="nhap-mp3" type="file" accept="audio/mpeg,.mp3" multiple class="an">
       <div class="ghi-chu">Tên tệp cần có số chương, ví dụ "Chuong 12.mp3". Tệp được nhập vào truyện đang xem.</div>
     </div>
-    <div class="the" style="border-radius:18px;gap:6px">
-      <div class="dong-tinh"><span>Google Drive</span><span class="${od?.ok ? 't-nhan' : 't-canh'}" style="font-weight:600">${esc(odDong)}</span></div>
-      <div class="dong-tinh"><span>Giữ dữ liệu lâu dài</span><span id="ben">…</span></div>
-    </div>
+    <div class="the" style="border-radius:18px;gap:12px" id="o-drive"></div>
+    <div class="dong-tinh" style="padding:0 4px"><span>Giữ dữ liệu lâu dài</span><span id="ben">…</span></div>
     <div class="ghi-chu" style="margin-top:auto">Gói miễn phí của Gemini cho ${esc(ch.gioi_han_ngay)} lượt tạo giọng mỗi ngày. Hết lượt, GitHub giữ phần đã xong và tự làm tiếp sau 15:15 hôm sau.</div>`;
 
   $('#luu-token').onclick = async () => {
@@ -749,10 +745,60 @@ async function veCaiDat() {
     bao(n ? `Đã nhập ${n} chương vào ${tenCua(slug)}.` : 'Không thấy số chương trong tên tệp.');
     tinhDungLuong();
   };
+  veDrive();
   tinhDungLuong();
   if (navigator.storage?.persisted) {
     const ben = await navigator.storage.persisted();
     $('#ben') && ($('#ben').textContent = ben ? 'Đã bật' : 'Chưa, nên xuất MP3 quan trọng ra Tệp');
+  }
+}
+
+// Ô Google Drive: GitHub nối Drive bằng mã thiết bị; app chỉ hiện mã để bạn nhập ở trang của Google.
+let choNoiDrive = 0;
+function veDrive() {
+  const o = $('#o-drive');
+  if (!o) return;
+  const d = S.trangThai?.luu_tru || {};
+  const ma = d.trang_thai === 'cho_xac_nhan' && d.ma && (!d.het_han || Date.parse(d.het_han) > Date.now()) ? d.ma : null;
+  const url = /^https:\/\/(www\.)?google\.com\/device$/.test(d.url || '') ? d.url : 'https://www.google.com/device';
+  let dong, nut = '';
+  if (d.ok) dong = '<span class="t-nhan">Đã nối, MP3 được chép vào thư mục Nghe Truyen</span>';
+  else if (ma) dong = '<span class="t-canh">Đang chờ bạn nhập mã</span>';
+  else if (choNoiDrive) dong = '<span class="t-canh">Đang xin mã từ Google…</span>';
+  else dong = `<span class="t-canh">${esc(d.loi || 'Chưa nối')}</span>`;
+  if (ma) {
+    nut = `<div class="ghi-chu">Mở trang của Google, đăng nhập đúng tài khoản Drive muốn lưu, nhập mã này rồi bấm Cho phép.</div>
+      <div class="so-lon" style="text-align:center;letter-spacing:2px;font-size:34px;user-select:all">${esc(ma)}</div>
+      <button class="nut rong" id="chep-ma">Chép mã</button>
+      <a class="nut" href="${url}" target="_blank" rel="noopener">Mở trang nhập mã của Google</a>`;
+  } else if (d.trang_thai !== 'chua_cai') {
+    nut = `<button class="nut ${d.ok ? 'rong' : ''}" id="noi-drive" ${choNoiDrive ? 'disabled' : ''}>${d.ok ? 'Nối lại tài khoản khác' : 'Nối Google Drive'}</button>`;
+  }
+  o.innerHTML = `<div class="dong-tinh"><span>Google Drive</span><span style="font-weight:600">${dong}</span></div>${nut}`;
+  const c = $('#chep-ma');
+  if (c) c.onclick = async () => { try { await navigator.clipboard.writeText(ma); bao('Đã chép mã.'); } catch (e) { bao('Chạm giữ vào mã để chép.'); } };
+  const n = $('#noi-drive');
+  if (n) n.onclick = async () => {
+    if (!gh()) { bao('Dán token GitHub trước.'); return; }
+    try {
+      await gh().ghi('ket-noi-drive.json', JSON.stringify({ yeu_cau: new Date().toISOString() }) + '\n', 'Xin nối Google Drive');
+      choNoiDrive = Date.now();
+      veDrive();
+      theoDoiDrive();
+    } catch (e) { bao(e.message); }
+  };
+}
+async function theoDoiDrive() {
+  // GitHub cần khoảng nửa phút để nhận việc và xin mã; xem lại mỗi 5 giây trong tối đa 20 phút.
+  const batDau = Date.now();
+  while (Date.now() - batDau < 20 * 60000) {
+    await new Promise(r => setTimeout(r, 5000));
+    if (tuyen().ten !== 'caiDat') return;
+    await dongBo();
+    const d = S.trangThai?.luu_tru || {};
+    if (d.trang_thai === 'cho_xac_nhan' || d.ok || (d.trang_thai === 'loi' && Date.now() - batDau > 60000)) choNoiDrive = 0;
+    veDrive();
+    if (d.ok && Date.now() - batDau > 10000) { bao('Đã nối Google Drive.'); return; }
   }
 }
 
