@@ -1,5 +1,5 @@
 // Lưu đệm phần vỏ app để mở được khi không có mạng. Không bao giờ lưu đệm gọi GitHub.
-const PHIEN_BAN = 'nt-v11';
+const PHIEN_BAN = 'nt-v12';
 const VO = ['./', 'index.html', 'app.css', 'fonts.css', 'app.js', 'db.js', 'gh.js', 'chia.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'fonts/bvp-400-latin.woff2', 'fonts/bvp-400-vietnamese.woff2', 'fonts/bvp-500-latin.woff2', 'fonts/bvp-500-vietnamese.woff2',

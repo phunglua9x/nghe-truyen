@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { GH } from './gh.js';
 import { chiaDoan } from './chia.js';
 
-const PHIEN_BAN_APP = '21/12 · 9';
+const PHIEN_BAN_APP = '21/12 · 10';
 const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
 const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 8000, gioi_han_ngay: 10 };
 const TOC_DO = [0.7, 0.8, 0.9, 1.0, 1.1, 1.25];
@@ -417,6 +417,7 @@ function veKhung() {
   const coMini = t !== 'nghe' && !!k;
   document.body.classList.toggle('co-tab', coTab);
   document.body.classList.toggle('co-day', coTab && coMini);
+  document.body.classList.toggle('co-duoi', coTab || coMini);
   doCaoDuoi();
   const tab = $('#tab');
   if (coTab) {
