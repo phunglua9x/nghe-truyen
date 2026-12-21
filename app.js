@@ -3,12 +3,12 @@ import * as db from './db.js';
 import { GH } from './gh.js';
 import { chiaDoan } from './chia.js';
 
-const PHIEN_BAN_APP = '21/12 · 2';
+const PHIEN_BAN_APP = '21/12 · 3';
 const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
 const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 4500, gioi_han_ngay: 10 };
 const TOC_DO = [0.9, 1.0, 1.1, 1.25];
 const HEN_GIO = [0, 15, 30, 45, 60, 'chuong'];
-const KY_TU_MOI_PHUT = 4500 / 7;
+const KY_TU_MOI_PHUT = 850; // đo thật: khoảng 14 ký tự mỗi giây
 
 const $ = (s, g = document) => g.querySelector(s);
 const am = $('#am');
