@@ -3,10 +3,10 @@ import * as db from './db.js';
 import { GH } from './gh.js';
 import { chiaDoan } from './chia.js';
 
-const PHIEN_BAN_APP = '21/12 · 4';
+const PHIEN_BAN_APP = '21/12 · 5';
 const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
 const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 8000, gioi_han_ngay: 10 };
-const TOC_DO = [0.9, 1.0, 1.1, 1.25];
+const TOC_DO = [0.7, 0.8, 0.9, 1.0, 1.1, 1.25];
 const HEN_GIO = [0, 15, 30, 45, 60, 'chuong'];
 const KY_TU_MOI_PHUT = 850; // đo thật: khoảng 14 ký tự mỗi giây
 
@@ -613,7 +613,9 @@ async function napChuong(khoa, { phat = false } = {}) {
   am.load();
   const td = S.tienDo[khoa];
   await new Promise(ok => { am.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 4000); });
-  if (!tam && td?.vi_tri && !td.da_nghe && td.vi_tri < (am.duration || Infinity) - 2) am.currentTime = td.vi_tri;
+  // iPhone thường chưa nạp tệp trước khi bấm phát, nên chỗ nghe dở được giữ chờ và áp lại khi âm thanh sẵn sàng.
+  choTua = (!tam && td?.vi_tri > 1 && !td.da_nghe) ? td.vi_tri : null;
+  apChoTua();
   am.defaultPlaybackRate = am.playbackRate = S.tocDo;
   am.preservesPitch = true;
   if (!tam) { S.dangNghe = khoa; ls.dat('dangNghe', khoa); }
@@ -629,9 +631,20 @@ function chuongKe(khoa, buoc) {
 }
 
 let luuLanCuoi = 0;
+let choTua = null;
+function apChoTua() {
+  if (choTua == null) return;
+  if (am.readyState < 1 || !isFinite(am.duration) || !am.duration) return;
+  if (choTua >= am.duration - 2) { choTua = null; return; }
+  try { am.currentTime = choTua; } catch (e) { return; }
+  if (Math.abs(am.currentTime - choTua) < 2) choTua = null;
+}
+['loadedmetadata', 'loadeddata', 'canplay', 'playing'].forEach(ev => am.addEventListener(ev, () => { apChoTua(); capNhatThanhTua(); }));
+
 async function luuViTri(batBuoc = true) {
   const k = S.khoaDangPhat;
-  if (!k || am.dataset.tam || !isFinite(am.currentTime)) return;
+  // Chưa nhảy về chỗ nghe dở thì không ghi, để không đè mất vị trí cũ bằng 0.
+  if (!k || am.dataset.tam || !isFinite(am.currentTime) || choTua != null) return;
   const now = Date.now();
   if (!batBuoc && now - luuLanCuoi < 5000) return;
   luuLanCuoi = now;
@@ -711,35 +724,36 @@ async function veNghe({ khoa }) {
     </div>
     ${tam ? '' : canhBaoLap(khoa)}
     <div class="hai-nut">
-      <button class="nut-nho" id="toc-do" aria-label="Đổi tốc độ">Tốc độ ${String(S.tocDo).replace('.', ',')}x</button>
-      <button class="nut-nho ${S.henGio.kieu ? 'bat' : ''}" id="hen-gio">${nhanHenGio()}</button>
+      <label class="nut-nho chon-nut"><span id="nhan-toc-do">Tốc độ ${String(S.tocDo).replace('.', ',')}x</span>
+        <select id="toc-do" aria-label="Chọn tốc độ đọc">${TOC_DO.map(v => `<option value="${v}" ${v === S.tocDo ? 'selected' : ''}>${String(v).replace('.', ',')}x</option>`).join('')}</select></label>
+      <label class="nut-nho chon-nut ${S.henGio.kieu ? 'bat' : ''}" id="o-hen-gio"><span id="nhan-hen-gio">${nhanHenGio()}</span>
+        <select id="hen-gio" aria-label="Chọn hẹn giờ tắt">${HEN_GIO.map(v => `<option value="${v}" ${v === S.henGio.kieu ? 'selected' : ''}>${v === 0 ? 'Không hẹn giờ' : v === 'chuong' ? 'Tắt khi hết chương' : `Tắt sau ${v} phút`}</option>`).join('')}</select></label>
     </div>
     ${ke ? `<button class="tiep-theo" id="tiep-theo"><span class="phu14">Tiếp theo</span>
       <span style="font-size:15px;font-weight:600">${esc(tenChuong(ke))}${S.thoiLuongMay[ke] || S.trangThai?.chuong?.[ke]?.thoi_luong ? ' · ' + phut(S.thoiLuongMay[ke] || S.trangThai.chuong[ke].thoi_luong) : ''}</span></button>` : ''}
     ${tam ? '' : oSuaNhan(khoa) + '<button class="chan t-loi" id="xoa-nghe" style="background:none;border:0;min-height:44px;font-size:14px;margin-top:0">Xóa chương này</button>'}`;
   ganSuaNhan(khoa);
   $('#phat').onclick = () => (am.paused ? am.play() : am.pause());
-  $('#lui15').onclick = () => { am.currentTime = Math.max(0, am.currentTime - 15); };
-  $('#toi15').onclick = () => { am.currentTime = Math.min(am.duration || 0, am.currentTime + 15); };
+  $('#lui15').onclick = () => { if (choTua != null) { choTua = Math.max(0, choTua - 15); capNhatThanhTua(); return; } am.currentTime = Math.max(0, am.currentTime - 15); };
+  $('#toi15').onclick = () => { if (choTua != null) { choTua += 15; capNhatThanhTua(); return; } am.currentTime = Math.min(am.duration || 0, am.currentTime + 15); };
   $('#truoc').onclick = () => sangChuong(-1);
   $('#sau').onclick = () => sangChuong(1);
   if ($('#tiep-theo')) $('#tiep-theo').onclick = () => sangChuong(1);
-  $('#toc-do').onclick = () => {
-    const i = (TOC_DO.indexOf(S.tocDo) + 1) % TOC_DO.length;
-    S.tocDo = TOC_DO[i]; ls.dat('tocDo', S.tocDo);
+  $('#toc-do').onchange = e => {
+    S.tocDo = Number(e.target.value); ls.dat('tocDo', S.tocDo);
     am.defaultPlaybackRate = am.playbackRate = S.tocDo;
-    $('#toc-do').textContent = `Tốc độ ${String(S.tocDo).replace('.', ',')}x`;
+    $('#nhan-toc-do').textContent = `Tốc độ ${String(S.tocDo).replace('.', ',')}x`;
     capNhatViTriMedia();
   };
-  $('#hen-gio').onclick = () => {
-    const i = (HEN_GIO.indexOf(S.henGio.kieu) + 1) % HEN_GIO.length;
-    const kieu = HEN_GIO[i];
+  $('#hen-gio').onchange = e => {
+    const v = e.target.value;
+    const kieu = v === 'chuong' ? 'chuong' : Number(v);
     S.henGio = { kieu, het: typeof kieu === 'number' && kieu ? Date.now() + kieu * 60000 : 0 };
-    $('#hen-gio').textContent = nhanHenGio();
-    $('#hen-gio').classList.toggle('bat', !!kieu);
+    $('#nhan-hen-gio').textContent = nhanHenGio();
+    $('#o-hen-gio').classList.toggle('bat', !!kieu);
   };
   const tua = $('#tua');
-  tua.oninput = () => { if (am.duration) { am.currentTime = tua.value / 1000 * am.duration; capNhatThanhTua(); } };
+  tua.oninput = () => { if (am.duration) { choTua = null; am.currentTime = tua.value / 1000 * am.duration; capNhatThanhTua(); } };
   $('#xuat').onclick = () => xuatTep(khoa);
   if ($('#xoa-nghe')) $('#xoa-nghe').onclick = () => xoaChuong(khoa);
   if (!tam) chuanBiXuat(khoa);
@@ -749,12 +763,13 @@ async function veNghe({ khoa }) {
 function capNhatThanhTua() {
   const tua = $('#tua');
   if (!tua) return;
-  const dur = am.duration || 0;
-  const p = dur ? am.currentTime / dur : 0;
+  const dur = am.duration || S.tienDo[S.khoaDangPhat]?.thoi_luong || 0;
+  const t = choTua ?? am.currentTime;
+  const p = dur ? t / dur : 0;
   if (document.activeElement !== tua) tua.value = Math.round(p * 1000);
   tua.style.setProperty('--p', (p * 100).toFixed(2) + '%');
-  $('#da-nghe').textContent = phut(am.currentTime);
-  $('#con-lai').textContent = '-' + phut(dur - am.currentTime);
+  $('#da-nghe').textContent = phut(t);
+  $('#con-lai').textContent = '-' + phut(dur - t);
 }
 
 // Chuẩn bị sẵn tệp khi mở trình phát, để nút chia sẻ gọi được ngay trong lúc bấm (Safari đòi vậy).
