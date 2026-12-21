@@ -85,8 +85,7 @@ select.o-nhap{-webkit-appearance:none;appearance:none}
 .chon-nut:focus-within{outline:2px solid var(--nhan);outline-offset:2px}
 
 /* ---------- giao diện mới: trang chủ, kệ truyện, thanh dưới ---------- */
-body.co-day #view{padding-bottom:calc(env(safe-area-inset-bottom) + 150px)}
-body.co-tab:not(.co-mini) #view{padding-bottom:calc(env(safe-area-inset-bottom) + 84px)}
+body.co-tab #view{padding-bottom:calc(var(--cao-duoi, 170px) + 28px)}
 #day-duoi{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;flex-direction:column;pointer-events:none}
 #day-duoi>*{pointer-events:auto}
 #mini:empty,#tab:empty{display:none}
@@ -139,5 +138,4 @@ details.tap[open]>summary .mui{transform:rotate(90deg)}
 .dem-nguoc{background:#24433a;border-radius:16px;padding:12px 14px;display:flex;align-items:center;gap:10px}
 .dem-nguoc .nut-nho{min-width:0;border-color:transparent}
 #toast .hoan-tac{margin-left:12px;background:none;border:0;color:var(--nhan);font-weight:700;min-height:36px}
-body.co-tab #toast{bottom:calc(env(safe-area-inset-bottom) + 84px)}
-body.co-day #toast{bottom:calc(env(safe-area-inset-bottom) + 152px)}
+body.co-tab #toast{bottom:calc(var(--cao-duoi, 170px) + 10px)}
