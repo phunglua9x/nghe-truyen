@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { GH } from './gh.js';
 import { chiaDoan } from './chia.js';
 
-const PHIEN_BAN_APP = '21/12 · 6';
+const PHIEN_BAN_APP = '21/12 · 7';
 const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
 const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 8000, gioi_han_ngay: 10 };
 const TOC_DO = [0.7, 0.8, 0.9, 1.0, 1.1, 1.25];
@@ -220,24 +220,35 @@ async function xoaTrongMay(k) {
   if (S.dangNghe === k) { S.dangNghe = null; ls.dat('dangNghe', null); }
 }
 
+// Phiên bản âm thanh trên máy. GitHub làm sạch lại chương cũ thì tăng ban_am, máy tải lại bản mới.
+const banMay = k => (ls.lay('banAm', {})[k] || 1);
+function datBanMay(k, b) { const m = ls.lay('banAm', {}); m[k] = b; ls.dat('banAm', m); }
+const banCan = v => v.ban_am || 1;
+const theDaTai = (k, b) => (b > 1 ? `${k}@${b}` : k);
+
 let dangTaiVe = false;
 async function taiChuongMoi() {
   const g = gh();
   if (!g || dangTaiVe) return;
-  const can = Object.entries(S.trangThai?.chuong || {})
-    .filter(([k, v]) => v.trang_thai === 'xong' && v.tren_github && !S.coAm.has(k)).map(([k]) => k);
-  const daTai = Object.entries(S.trangThai?.chuong || {})
-    .filter(([k, v]) => v.trang_thai === 'xong' && v.tren_github && S.coAm.has(k)).map(([k]) => k);
+  const xong = Object.entries(S.trangThai?.chuong || {}).filter(([, v]) => v.trang_thai === 'xong' && v.tren_github);
+  const can = xong.filter(([k, v]) => !S.coAm.has(k) || banMay(k) < banCan(v));
+  const daTai = xong.filter(([k, v]) => S.coAm.has(k) && banMay(k) >= banCan(v)).map(([k, v]) => theDaTai(k, banCan(v)));
   if (!can.length && !daTai.length) return;
   dangTaiVe = true;
   try {
-    for (const k of can) {
+    for (const [k, v] of can) {
       S.dangTai.add(k); veLai();
       try {
+        const lamLai = S.coAm.has(k);
         const blob = await g.docBlob(`mp3/${k}.mp3`, 'kho-tam');
         await db.dat('am_thanh', k, blob);
         S.coAm.add(k);
-        daTai.push(k);
+        datBanMay(k, banCan(v));
+        daTai.push(theDaTai(k, banCan(v)));
+        if (lamLai) {
+          if (k === S.khoaDangPhat && am.paused) await napChuong(k);
+          bao(`Đã tải lại ${tenChuong(k)} bản không còn tiếng xẹt`);
+        }
       } catch (e) {
         bao(`Chưa tải được ${tenChuong(k)}: ${e.message}`);
       } finally {
@@ -255,13 +266,13 @@ async function taiChuongMoi() {
 async function baoDaTai(ds) {
   const g = gh();
   const daBao = new Set(ls.lay('daBao', []));
-  const moi = ds.filter(k => !daBao.has(k));
+  const moi = ds.filter(t => !daBao.has(t));
   if (!moi.length) return;
   try {
     const hienCo = (await g.docJson('da-tai.json')) || { ds: [] };
     const tap = new Set([...(hienCo.ds || []), ...moi]);
     await g.ghi('da-tai.json', JSON.stringify({ ds: [...tap].sort() }, null, 1) + '\n', `iPhone đã tải ${moi.length} chương`);
-    for (const k of moi) daBao.add(k);
+    for (const t of moi) { daBao.add(t); daBao.add(t.split('@')[0]); }
     ls.dat('daBao', [...daBao]);
   } catch (e) { /* thử lại lần đồng bộ sau */ }
 }
