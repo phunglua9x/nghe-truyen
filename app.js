@@ -3,9 +3,9 @@ import * as db from './db.js';
 import { GH } from './gh.js';
 import { chiaDoan } from './chia.js';
 
-const PHIEN_BAN_APP = '21/12 · 3';
+const PHIEN_BAN_APP = '21/12 · 4';
 const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
-const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 4500, gioi_han_ngay: 10 };
+const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 8000, gioi_han_ngay: 10 };
 const TOC_DO = [0.9, 1.0, 1.1, 1.25];
 const HEN_GIO = [0, 15, 30, 45, 60, 'chuong'];
 const KY_TU_MOI_PHUT = 850; // đo thật: khoảng 14 ký tự mỗi giây
@@ -430,7 +430,7 @@ function veThem() {
     $('#o-tap').value = g2.tap; $('#o-chuong').value = g2.so;
   };
   const capNhat = () => {
-    const khoi = chiaDoan(nd.value, Number(S.cauHinh.do_dai_doan) || 4500);
+    const khoi = chiaDoan(nd.value, Number(S.cauHinh.do_dai_doan) || 8000);
     const kt = khoi.reduce((a, k) => a + k.length, 0);
     const { con } = luotCon();
     $('#uoc-tinh').textContent = kt ? `~${so(kt)} ký tự · ~${Math.max(1, Math.round(kt / KY_TU_MOI_PHUT))} phút nghe` : 'Chưa có chữ';
@@ -506,6 +506,14 @@ function ganSuaNhan(khoa) {
 }
 
 // ------------------------------------------------------------ 3. Đang tạo
+// Đoạn có âm thanh dài bất thường so với số chữ (nhiều khả năng Gemini đọc lặp).
+function canhBaoLap(khoa) {
+  const nl = S.trangThai?.chuong?.[khoa]?.nghi_lap;
+  if (!nl || !Object.keys(nl).length) return '';
+  const ds = Object.entries(nl).map(([i, g]) => `đoạn ${i} (${phut(g)})`).join(', ');
+  return `<div class="hop-vang">${ICON.canh}<div>Có thể Gemini đã đọc lặp ở ${esc(ds)}: âm thanh dài hơn hẳn so với số chữ. Bạn nghe lại chỗ đó, nếu bị lặp thì báo mình.</div></div>`;
+}
+
 function veTao({ khoa }) {
   const { slug } = tachKhoa(khoa);
   const st = S.trangThai?.chuong?.[khoa];
@@ -542,7 +550,7 @@ function veTao({ khoa }) {
     </div>
     <div class="ds">${tong ? buoc.map(b => `<div class="buoc"><span class="dau ${b.lop}">${b.dau}</span><span class="ten">${esc(b.ten)}</span><span class="phu">${esc(b.ghi)}</span></div>`).join('')
       : '<div class="phu14" style="padding:4px">GitHub thường nhận việc trong vòng một phút.</div>'}</div>
-    ${hop}
+    ${hop}${canhBaoLap(khoa)}
     <div class="day-duoi">
       ${xong && !xongHet ? '<button class="nut lon" id="nghe-thu">Nghe thử phần đã xong</button>' : ''}
       <a class="nut lon rong" href="#/">Về thư viện</a>
@@ -701,6 +709,7 @@ async function veNghe({ khoa }) {
       <button class="dk" id="sau" aria-label="Chương sau">${ICON.sau}</button>
       <button class="dk vong" id="toi15" aria-label="Tới 15 giây">+15</button>
     </div>
+    ${tam ? '' : canhBaoLap(khoa)}
     <div class="hai-nut">
       <button class="nut-nho" id="toc-do" aria-label="Đổi tốc độ">Tốc độ ${String(S.tocDo).replace('.', ',')}x</button>
       <button class="nut-nho ${S.henGio.kieu ? 'bat' : ''}" id="hen-gio">${nhanHenGio()}</button>
@@ -852,7 +861,7 @@ async function veCaiDat() {
       ...S.cauHinh,
       mo_hinh: $('#ch-mo-hinh').value.trim() || CAU_HINH_MAC_DINH.mo_hinh,
       giong: $('#ch-giong').value.trim() || CAU_HINH_MAC_DINH.giong,
-      do_dai_doan: Math.min(8000, Math.max(500, parseInt($('#ch-do-dai').value, 10) || 4500)),
+      do_dai_doan: Math.min(8000, Math.max(500, parseInt($('#ch-do-dai').value, 10) || 8000)),
       gioi_han_ngay: Math.min(1000, Math.max(1, parseInt($('#ch-gioi-han').value, 10) || 10)),
     };
     try {
