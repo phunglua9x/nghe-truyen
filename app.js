@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { GH } from './gh.js';
 import { chiaDoan } from './chia.js';
 
-const PHIEN_BAN_APP = '21/12 · 5';
+const PHIEN_BAN_APP = '21/12 · 6';
 const REPO_MAC_DINH = 'phunglua9x/nghe-truyen-data';
 const CAU_HINH_MAC_DINH = { mo_hinh: 'gemini-3.8-flash-tts', giong: 'Riko', do_dai_doan: 8000, gioi_han_ngay: 10 };
 const TOC_DO = [0.7, 0.8, 0.9, 1.0, 1.1, 1.25];
@@ -139,8 +139,8 @@ function tinhTrang(khoa) {
   const td = S.tienDo[khoa];
   const dur = S.thoiLuongMay[khoa] || st?.thoi_luong || 0;
   if (S.coAm.has(khoa)) {
-    if (td?.da_nghe) return { nhan: 'Đã nghe', mau: 't-phu', san: true, dur };
     if (td?.vi_tri > 3) return { nhan: 'Đang nghe', mau: 't-nhan', san: true, dur, dang: true };
+    if (td?.da_nghe) return { nhan: 'Đã nghe', mau: 't-phu', san: true, dur };
     return { nhan: 'Sẵn sàng', mau: 't-chu', san: true, dur };
   }
   if (!st) return { nhan: S.hangDoi.includes(khoa) ? 'Chờ tạo' : 'Chưa tạo', mau: 't-canh', dur };
@@ -316,7 +316,7 @@ function veThuVien() {
     const chuong = cacChuong(slug);
     const daTao = chuong.filter(k => S.coAm.has(k) || S.trangThai?.chuong?.[k]?.trang_thai === 'xong').length;
     const tiep = (S.dangNghe && tachKhoa(S.dangNghe).slug === slug && S.coAm.has(S.dangNghe)) ? S.dangNghe
-      : chuong.find(k => S.coAm.has(k) && !S.tienDo[k]?.da_nghe);
+      : chuong.find(k => S.coAm.has(k) && (!S.tienDo[k]?.da_nghe || S.tienDo[k]?.vi_tri > 3));
     let tienDo = '';
     if (tiep) {
       const td = S.tienDo[tiep] || {};
@@ -614,7 +614,7 @@ async function napChuong(khoa, { phat = false } = {}) {
   const td = S.tienDo[khoa];
   await new Promise(ok => { am.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 4000); });
   // iPhone thường chưa nạp tệp trước khi bấm phát, nên chỗ nghe dở được giữ chờ và áp lại khi âm thanh sẵn sàng.
-  choTua = (!tam && td?.vi_tri > 1 && !td.da_nghe) ? td.vi_tri : null;
+  choTua = (!tam && td?.vi_tri > 1) ? td.vi_tri : null;
   apChoTua();
   am.defaultPlaybackRate = am.playbackRate = S.tocDo;
   am.preservesPitch = true;
@@ -651,7 +651,9 @@ async function luuViTri(batBuoc = true) {
   const cu = S.tienDo[k] || {};
   const dur = isFinite(am.duration) ? am.duration : cu.thoi_luong;
   const v = { ...cu, vi_tri: am.currentTime, thoi_luong: dur, cap_nhat: now };
+  // Chỉ coi là nghe xong khi tới gần cuối; nghe lại quá 5 giây thì bỏ dấu đã nghe để còn nhớ chỗ dừng.
   if (dur && am.currentTime > dur * 0.97) v.da_nghe = true;
+  else if (am.currentTime > 5) v.da_nghe = false;
   S.tienDo[k] = v;
   if (dur) S.thoiLuongMay[k] = dur;
   try { await db.dat('tien_do', k, v); } catch (e) {}
@@ -811,6 +813,8 @@ am.addEventListener('loadedmetadata', capNhatViTriMedia);
 am.addEventListener('seeked', () => { capNhatViTriMedia(); luuViTri(); });
 am.addEventListener('ended', async () => {
   const k = S.khoaDangPhat;
+  // Bỏ qua sự kiện kết thúc giả (iPhone đôi khi báo khi đổi tệp): phải thật sự ở gần cuối.
+  if (k && !am.dataset.tam && isFinite(am.duration) && am.currentTime < am.duration - 3) return;
   if (k && !am.dataset.tam) {
     const v = { ...(S.tienDo[k] || {}), vi_tri: 0, da_nghe: true, thoi_luong: am.duration, cap_nhat: Date.now() };
     S.tienDo[k] = v;
@@ -886,7 +890,7 @@ async function veCaiDat() {
     } catch (e) { bao(e.message); }
   };
   $('#xoa-da-nghe').onclick = async () => {
-    const ds = [...S.coAm].filter(k => S.tienDo[k]?.da_nghe && k !== S.khoaDangPhat);
+    const ds = [...S.coAm].filter(k => S.tienDo[k]?.da_nghe && !(S.tienDo[k]?.vi_tri > 3) && k !== S.khoaDangPhat);
     if (!ds.length) { bao('Chưa có chương nào nghe xong.'); return; }
     if (!confirm(`Xóa ${ds.length} chương đã nghe khỏi máy? Bản trên Google Drive vẫn giữ.`)) return;
     for (const k of ds) { await db.xoa('am_thanh', k); S.coAm.delete(k); }
